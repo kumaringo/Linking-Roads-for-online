@@ -1,22 +1,23 @@
 import { COLOR_MAP, rotateCardCode } from "./card.js";
 
-const HAND_CARD_SIZE = 64;
-const HAND_CARD_GAP = 10;
+export const HAND_CARD_SIZE = 74;
+export const HAND_CARD_GAP = 12;
+export const TOUCH_DRAG_LIFT_Y = 44;
 
 export function getCanvasBoardMetrics(canvas, panX = 0, panY = 0, scale = 1) {
   const width = canvas.width;
   const height = canvas.height;
-  const baseTileSize = 54;
+  const baseTileSize = 56;
   const baseGap = 4;
   const tileSize = baseTileSize * scale;
   const gap = baseGap * scale;
   const step = tileSize + gap;
 
   const boardRect = {
-    x: 170,
-    y: 122,
-    w: width - 340,
-    h: 204
+    x: 166,
+    y: 120,
+    w: width - 324,
+    h: 196
   };
 
   const originX = boardRect.x + boardRect.w / 2 - tileSize / 2 + panX;
@@ -36,8 +37,8 @@ export function getCanvasBoardMetrics(canvas, panX = 0, panY = 0, scale = 1) {
 }
 
 export function getHandViewportRect(canvas) {
-  const sideMargin = 68;
-  const y = canvas.height - HAND_CARD_SIZE - 16;
+  const sideMargin = 62;
+  const y = canvas.height - HAND_CARD_SIZE - 12;
   return {
     x: sideMargin,
     y,
@@ -48,7 +49,7 @@ export function getHandViewportRect(canvas) {
 
 export function getHandScrollControlRects(canvas) {
   const viewport = getHandViewportRect(canvas);
-  const btnW = 28;
+  const btnW = 36;
   const btnH = HAND_CARD_SIZE;
   return {
     leftBtn: {
@@ -209,7 +210,7 @@ function getOtherPlayerSlotPositions(canvasWidth, maxPlayers, otherCount) {
   const boxW = 190;
   const boxH = 82;
   const marginX = 28;
-  const topY = 22;
+  const topY = 20;
 
   if (maxPlayers === 4 || otherCount >= 3) {
     const centerX = Math.floor((canvasWidth - boxW) / 2);
@@ -279,7 +280,7 @@ function drawOtherPlayers(ctx, canvasWidth, maxPlayers, otherPlayers) {
 }
 
 function drawActionButton(ctx, rect, label, opts = {}) {
-  const { disabled = false, bg = "#1e293b", fg = "#f8fafc", border = "#64748b", fontSize = 11 } = opts;
+  const { disabled = false, bg = "#1e293b", fg = "#f8fafc", border = "#64748b", fontSize = 12 } = opts;
 
   ctx.save();
   ctx.globalAlpha = disabled ? 0.42 : 1;
@@ -287,7 +288,7 @@ function drawActionButton(ctx, rect, label, opts = {}) {
   ctx.strokeStyle = border;
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 6);
+  ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 7);
   ctx.fill();
   ctx.stroke();
 
@@ -421,9 +422,9 @@ function drawRankingOverlay(ctx, boardRect, rankings, finishReason) {
 
 function drawResetCardSelectionPanel(ctx, metrics, resetTargetPlayer, selectedResetCardUid, playerName) {
   const isTarget = !resetTargetPlayer || playerName === resetTargetPlayer;
-  const btnW = 136;
-  const btnH = 36;
-  const btnX = metrics.boardRect.x + metrics.boardRect.w + 18;
+  const btnW = 140;
+  const btnH = 38;
+  const btnX = metrics.boardRect.x + metrics.boardRect.w + 10;
   const btnY = Math.floor(metrics.boardRect.y + (metrics.boardRect.h - (btnH * 2 + 8)) / 2);
 
   const confirmRect = { x: btnX, y: btnY, w: btnW, h: btnH };
@@ -466,9 +467,9 @@ function drawResetCardSelectionPanel(ctx, metrics, resetTargetPlayer, selectedRe
 function drawTurnSideButton(ctx, metrics, canAct, hasDrawnThisTurn, pendingPenaltyCount, deckCount, isPending) {
   if (!canAct) return {};
 
-  const btnW = 136;
-  const btnH = 44;
-  const btnX = metrics.boardRect.x + metrics.boardRect.w + 18;
+  const btnW = 140;
+  const btnH = 48;
+  const btnX = metrics.boardRect.x + metrics.boardRect.w + 10;
   const btnY = Math.floor(metrics.boardRect.y + (metrics.boardRect.h - btnH) / 2);
   const rect = { x: btnX, y: btnY, w: btnW, h: btnH };
 
@@ -519,19 +520,29 @@ function drawPendingControls(ctx, canvasWidth, canvasHeight, metrics, pendingPla
   const cardX = metrics.originX + pendingPlacement.gx * metrics.step;
   const cardY = metrics.originY + pendingPlacement.gy * metrics.step;
 
-  const btnW = 58;
-  const btnH = 24;
-  const gap = 4;
+  const btnW = 72;
+  const btnH = 32;
+  const gap = 5;
   const totalW = btnW * 2 + gap;
+  const totalH = btnH * 2 + gap;
 
   let panelX = cardX + metrics.tileSize + 10;
-  if (panelX + totalW > canvasWidth - 20) {
+  if (panelX + totalW > metrics.boardRect.x + metrics.boardRect.w - 6) {
     panelX = cardX - totalW - 10;
   }
+  if (panelX < metrics.boardRect.x + 6) {
+    panelX = Math.max(
+      metrics.boardRect.x + 6,
+      Math.min(metrics.boardRect.x + metrics.boardRect.w - totalW - 6, cardX + (metrics.tileSize - totalW) / 2)
+    );
+  }
+
   let panelY = cardY - 4;
-  if (panelY < 118) panelY = 118;
-  if (panelY + btnH * 2 + gap + 18 > canvasHeight - 104) {
-    panelY = canvasHeight - 104 - (btnH * 2 + gap + 18);
+  if (panelY < metrics.boardRect.y + 6) {
+    panelY = metrics.boardRect.y + 6;
+  }
+  if (panelY + totalH + 18 > metrics.boardRect.y + metrics.boardRect.h - 4) {
+    panelY = metrics.boardRect.y + metrics.boardRect.h - totalH - 18;
   }
 
   const rotateRight = { x: panelX, y: panelY, w: btnW, h: btnH };
@@ -542,30 +553,34 @@ function drawPendingControls(ctx, canvasWidth, canvasHeight, metrics, pendingPla
   drawActionButton(ctx, rotateRight, "右回転", {
     bg: "#1e293b",
     fg: "#f8fafc",
-    border: "#94a3b8"
+    border: "#94a3b8",
+    fontSize: 12
   });
   drawActionButton(ctx, rotateLeft, "左回転", {
     bg: "#1e293b",
     fg: "#f8fafc",
-    border: "#94a3b8"
+    border: "#94a3b8",
+    fontSize: 12
   });
   drawActionButton(ctx, confirm, "決定", {
     disabled: !pendingPlacement.isValidConnection,
     bg: pendingPlacement.isValidConnection ? "#15803d" : "#334155",
     fg: "#ffffff",
-    border: pendingPlacement.isValidConnection ? "#4ade80" : "#475569"
+    border: pendingPlacement.isValidConnection ? "#4ade80" : "#475569",
+    fontSize: 12
   });
   drawActionButton(ctx, cancel, "戻る", {
     bg: "#7f1d1d",
     fg: "#fef2f2",
-    border: "#f87171"
+    border: "#f87171",
+    fontSize: 12
   });
 
   ctx.save();
   ctx.font = "bold 11px system-ui, sans-serif";
   ctx.textAlign = "left";
   ctx.fillStyle = pendingPlacement.isValidConnection ? "#4ade80" : "#fca5a5";
-  ctx.fillText(pendingPlacement.reason || "", panelX, panelY + btnH * 2 + gap + 14);
+  ctx.fillText(pendingPlacement.reason || "", panelX, panelY + totalH + 13);
   ctx.restore();
 
   return { rotateRight, rotateLeft, confirm, cancel };
@@ -589,19 +604,19 @@ function drawMyHandCenterBottom(
 
   ctx.save();
   ctx.fillStyle = "#e2e8f0";
-  ctx.font = "bold 13px system-ui, sans-serif";
+  ctx.font = "bold 12px system-ui, sans-serif";
   ctx.textAlign = "center";
   const turnText = canAct
-    ? `${playerName}（あなたの番・手札 ${myHand.length}枚 / 横スクロール可）`
+    ? `${playerName}（あなたの番・手札 ${myHand.length}枚 / ドラッグで配置・横スクロール可）`
     : `${playerName}（手札 ${myHand.length}枚 / 現在の手番: ${activePlayerName}）`;
-  ctx.fillText(turnText, canvasWidth / 2, viewport.y - 10);
+  ctx.fillText(turnText, canvasWidth / 2, viewport.y - 8);
 
   drawActionButton(ctx, scrollControls.leftBtn, "◀", {
     disabled: handScrollX <= 0,
     bg: "#1e293b",
     fg: "#f8fafc",
     border: "#64748b",
-    fontSize: 12
+    fontSize: 13
   });
 
   const totalWidth = myHand.length > 0 ? myHand.length * HAND_CARD_SIZE + (myHand.length - 1) * HAND_CARD_GAP : 0;
@@ -612,7 +627,7 @@ function drawMyHandCenterBottom(
     bg: "#1e293b",
     fg: "#f8fafc",
     border: "#64748b",
-    fontSize: 12
+    fontSize: 13
   });
 
   ctx.beginPath();
@@ -677,7 +692,7 @@ export function drawGameFrame(ctx, canvas, state, _timestamp = 0) {
 
   ctx.strokeStyle = "#334155";
   ctx.lineWidth = 2;
-  ctx.strokeRect(12, 12, width - 24, height - 24);
+  ctx.strokeRect(10, 10, width - 20, height - 20);
 
   drawOtherPlayers(ctx, width, maxPlayers, otherPlayers);
 
@@ -690,7 +705,7 @@ export function drawGameFrame(ctx, canvas, state, _timestamp = 0) {
   const statusLine = isGameFinished
     ? `Room: ${roomCode}（${maxPlayers}人制） / ゲーム終了`
     : `Room: ${roomCode}（${maxPlayers}人制） / 山札残り: ${deckCount}枚 / 手番: ${activePlayerName}${penaltyInfo}${zoomInfo}`;
-  ctx.fillText(boardResetNotice || statusLine, width / 2, 114);
+  ctx.fillText(boardResetNotice || statusLine, width / 2, 112);
   ctx.restore();
 
   ctx.save();
@@ -711,8 +726,9 @@ export function drawGameFrame(ctx, canvas, state, _timestamp = 0) {
   if (dragState && dragState.hoverCell) {
     const hx = originX + dragState.hoverCell.gx * step;
     const hy = originY + dragState.hoverCell.gy * step;
-    ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
-    ctx.strokeStyle = "#38bdf8";
+    const canDropHere = !dragState.hoverEval || dragState.hoverEval.isValid;
+    ctx.fillStyle = canDropHere ? "rgba(56, 189, 248, 0.24)" : "rgba(248, 113, 113, 0.18)";
+    ctx.strokeStyle = canDropHere ? "#38bdf8" : "#f87171";
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.roundRect(hx, hy, tileSize, tileSize, 6);
@@ -789,20 +805,22 @@ export function drawGameFrame(ctx, canvas, state, _timestamp = 0) {
     canAct,
     myHand,
     handScrollX,
-    dragState ? dragState.card.uid : null,
+    dragState && dragState.isDragging ? dragState.card.uid : null,
     pendingPlacement ? pendingPlacement.card.uid : null,
     selectedResetCardUid
   );
 
-  if (dragState) {
+  if (dragState && dragState.isDragging) {
+    const liftY = dragState.pointerType === "touch" ? TOUCH_DRAG_LIFT_Y : 0;
+    const drawSize = dragState.pointerType === "touch" ? HAND_CARD_SIZE + 10 : HAND_CARD_SIZE;
     drawCardFace(
       ctx,
       dragState.card,
-      dragState.pointerX - HAND_CARD_SIZE / 2,
-      dragState.pointerY - HAND_CARD_SIZE / 2,
-      HAND_CARD_SIZE,
+      dragState.pointerX - drawSize / 2,
+      dragState.pointerY - drawSize / 2 - liftY,
+      drawSize,
       dragState.card.rotation || 0,
-      0.9
+      0.92
     );
   }
 

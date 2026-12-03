@@ -6,6 +6,9 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 import { CARD_CODES, parseCardCode, rotateCardCode } from "./card.js";
 import {
+  HAND_CARD_GAP,
+  HAND_CARD_SIZE,
+  TOUCH_DRAG_LIFT_Y,
   drawGameFrame,
   getCanvasBoardMetrics,
   getHandCardRects,
@@ -15,6 +18,7 @@ import {
 
 const INITIAL_HAND_SIZE = 7;
 const BLACK_EDGE_CODE = 4;
+const DRAG_THRESHOLD_PX = 8;
 
 const canvas = document.getElementById("game-canvas");
 const ctx = canvas.getContext("2d");
@@ -63,6 +67,8 @@ let boardPanX = 0;
 let boardPanY = 0;
 let boardScale = 1;
 let boardPanState = null;
+let activePointers = new Map();
+let pinchState = null;
 
 let dragState = null;
 let pendingPlacement = null;
@@ -611,23 +617,27 @@ function isMyTurn() {
 
 function getCanvasPointerPos(event) {
   const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
+  const scaleX = canvas.width / Math.max(1, rect.width);
+  const scaleY = canvas.height / Math.max(1, rect.height);
   return {
     x: (event.clientX - rect.left) * scaleX,
     y: (event.clientY - rect.top) * scaleY
   };
 }
 
-function hitTestRect(px, py, r) {
-  return r && px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+function hitTestRect(px, py, r, pad = 0) {
+  return (
+    r &&
+    px >= r.x - pad &&
+    px <= r.x + r.w + pad &&
+    py >= r.y - pad &&
+    py <= r.y + r.h + pad
+  );
 }
 
 function clampHandScroll(handCount) {
   const viewport = getHandViewportRect(canvas);
-  const cardSize = 64;
-  const gap = 10;
-  const totalWidth = handCount > 0 ? handCount * cardSize + (handCount - 1) * gap : 0;
+  const totalWidth = handCount > 0 ? handCount * HAND_CARD_SIZE + (handCount - 1) * HAND_CARD_GAP : 0;
   const maxScroll = Math.max(0, totalWidth - viewport.w);
   if (handScrollX < 0) handScrollX = 0;
   if (handScrollX > maxScroll) handScrollX = maxScroll;
@@ -859,17 +869,75 @@ function confirmPending() {
   advanceTurnToNextPlayer(nextPenalty);
 }
 
+function computeHoverCellFromPointer(pos, pointerType, metrics) {
+  const liftY = pointerType === "touch" ? TOUCH_DRAG_LIFT_Y : 0;
+  const effectiveX = pos.x;
+  const effectiveY = pos.y - liftY;
+
+  const inBoard =
+    effectiveX >= metrics.boardRect.x - 14 &&
+    effectiveX <= metrics.boardRect.x + metrics.boardRect.w + 14 &&
+    effectiveY >= metrics.boardRect.y - 14 &&
+    effectiveY <= metrics.boardRect.y + metrics.boardRect.h + 14;
+
+  if (!inBoard) {
+    return null;
+  }
+
+  const gx = Math.round((effectiveX - metrics.tileSize / 2 - metrics.originX) / metrics.step);
+  const gy = Math.round((effectiveY - metrics.tileSize / 2 - metrics.originY) / metrics.step);
+  return { gx, gy };
+}
+
+function getTwoPointerMetrics() {
+  const pts = Array.from(activePointers.values());
+  if (pts.length < 2) return null;
+  const [a, b] = pts;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  return {
+    dist: Math.max(10, Math.hypot(dx, dy)),
+    centerX: (a.x + b.x) / 2,
+    centerY: (a.y + b.y) / 2
+  };
+}
+
 function handlePointerDown(event) {
   if (!sessionState) return;
   const pos = getCanvasPointerPos(event);
+  const pointerType = event.pointerType || "mouse";
+  activePointers.set(event.pointerId, { x: pos.x, y: pos.y });
 
-  const scrollControls = getHandScrollControlRects(canvas);
-  if (hitTestRect(pos.x, pos.y, scrollControls.leftBtn)) {
-    stepHandScroll(-140);
+  if (activePointers.size >= 2) {
+    dragState = null;
+    handPanState = null;
+    boardPanState = null;
+    const pMetrics = getTwoPointerMetrics();
+    const boardMetrics = getCanvasBoardMetrics(canvas, boardPanX, boardPanY, boardScale);
+    if (pMetrics) {
+      pinchState = {
+        initialDist: pMetrics.dist,
+        initialScale: boardScale,
+        initialPanX: boardPanX,
+        initialPanY: boardPanY,
+        centerX: pMetrics.centerX,
+        centerY: pMetrics.centerY,
+        boardCenterX: boardMetrics.boardRect.x + boardMetrics.boardRect.w / 2,
+        boardCenterY: boardMetrics.boardRect.y + boardMetrics.boardRect.h / 2
+      };
+    }
     return;
   }
-  if (hitTestRect(pos.x, pos.y, scrollControls.rightBtn)) {
-    stepHandScroll(140);
+
+  const hitPad = pointerType === "touch" ? 4 : 0;
+
+  const scrollControls = getHandScrollControlRects(canvas);
+  if (hitTestRect(pos.x, pos.y, scrollControls.leftBtn, hitPad)) {
+    stepHandScroll(-170);
+    return;
+  }
+  if (hitTestRect(pos.x, pos.y, scrollControls.rightBtn, hitPad)) {
+    stepHandScroll(170);
     return;
   }
 
@@ -877,8 +945,8 @@ function handlePointerDown(event) {
 
   if (isGameFinished) {
     const viewport = getHandViewportRect(canvas);
-    if (hitTestRect(pos.x, pos.y, viewport)) {
-      handPanState = { startX: pos.x, initialScrollX: handScrollX, moved: false };
+    if (hitTestRect(pos.x, pos.y, viewport, hitPad)) {
+      handPanState = { startX: pos.x, initialScrollX: handScrollX };
       return;
     }
     if (hitTestRect(pos.x, pos.y, metrics.boardRect)) {
@@ -897,11 +965,11 @@ function handlePointerDown(event) {
     const isTarget = !resetTargetPlayer || viewerName === resetTargetPlayer;
 
     if (isTarget) {
-      if (hitTestRect(pos.x, pos.y, lastButtonRects.confirmResetCard)) {
+      if (hitTestRect(pos.x, pos.y, lastButtonRects.confirmResetCard, hitPad)) {
         confirmAutoPlacedResetCard();
         return;
       }
-      if (hitTestRect(pos.x, pos.y, lastButtonRects.clearResetCard)) {
+      if (hitTestRect(pos.x, pos.y, lastButtonRects.clearResetCard, hitPad)) {
         selectedResetCardUid = null;
         persistSharedGameState();
         return;
@@ -910,7 +978,7 @@ function handlePointerDown(event) {
       const hand = getViewerHand();
       const handRects = getHandCardRects(canvas, hand.length, handScrollX);
       for (let i = 0; i < handRects.length; i++) {
-        if (hitTestRect(pos.x, pos.y, handRects[i])) {
+        if (hitTestRect(pos.x, pos.y, handRects[i], hitPad)) {
           selectedResetCardUid = hand[i].uid;
           persistSharedGameState();
           return;
@@ -919,8 +987,8 @@ function handlePointerDown(event) {
     }
 
     const viewport = getHandViewportRect(canvas);
-    if (hitTestRect(pos.x, pos.y, viewport)) {
-      handPanState = { startX: pos.x, initialScrollX: handScrollX, moved: false };
+    if (hitTestRect(pos.x, pos.y, viewport, hitPad)) {
+      handPanState = { startX: pos.x, initialScrollX: handScrollX };
       return;
     }
     if (hitTestRect(pos.x, pos.y, metrics.boardRect)) {
@@ -936,8 +1004,8 @@ function handlePointerDown(event) {
 
   if (resetPhase === "waiting_2s") {
     const viewport = getHandViewportRect(canvas);
-    if (hitTestRect(pos.x, pos.y, viewport)) {
-      handPanState = { startX: pos.x, initialScrollX: handScrollX, moved: false };
+    if (hitTestRect(pos.x, pos.y, viewport, hitPad)) {
+      handPanState = { startX: pos.x, initialScrollX: handScrollX };
       return;
     }
     if (hitTestRect(pos.x, pos.y, metrics.boardRect)) {
@@ -953,36 +1021,36 @@ function handlePointerDown(event) {
 
   if (isMyTurn()) {
     if (!pendingPlacement) {
-      if (hitTestRect(pos.x, pos.y, lastButtonRects.penaltyDraw)) {
+      if (hitTestRect(pos.x, pos.y, lastButtonRects.penaltyDraw, hitPad)) {
         executePenaltyDraw();
         return;
       }
-      if (hitTestRect(pos.x, pos.y, lastButtonRects.drawCard)) {
+      if (hitTestRect(pos.x, pos.y, lastButtonRects.drawCard, hitPad)) {
         drawOneFromSharedDeck();
         return;
       }
-      if (hitTestRect(pos.x, pos.y, lastButtonRects.passTurn)) {
+      if (hitTestRect(pos.x, pos.y, lastButtonRects.passTurn, hitPad)) {
         passCurrentTurn();
         return;
       }
     }
 
     if (pendingPlacement) {
-      if (hitTestRect(pos.x, pos.y, lastButtonRects.rotateRight)) {
+      if (hitTestRect(pos.x, pos.y, lastButtonRects.rotateRight, hitPad)) {
         rotatePending(1);
         return;
       }
-      if (hitTestRect(pos.x, pos.y, lastButtonRects.rotateLeft)) {
+      if (hitTestRect(pos.x, pos.y, lastButtonRects.rotateLeft, hitPad)) {
         rotatePending(-1);
         return;
       }
-      if (hitTestRect(pos.x, pos.y, lastButtonRects.confirm)) {
+      if (hitTestRect(pos.x, pos.y, lastButtonRects.confirm, hitPad)) {
         if (pendingPlacement.isValidConnection) {
           confirmPending();
         }
         return;
       }
-      if (hitTestRect(pos.x, pos.y, lastButtonRects.cancel)) {
+      if (hitTestRect(pos.x, pos.y, lastButtonRects.cancel, hitPad)) {
         cancelPending();
         return;
       }
@@ -990,16 +1058,32 @@ function handlePointerDown(event) {
       const cellX = metrics.originX + pendingPlacement.gx * metrics.step;
       const cellY = metrics.originY + pendingPlacement.gy * metrics.step;
       if (
-        pos.x >= cellX &&
-        pos.x <= cellX + metrics.tileSize &&
-        pos.y >= cellY &&
-        pos.y <= cellY + metrics.tileSize
+        pos.x >= cellX - hitPad &&
+        pos.x <= cellX + metrics.tileSize + hitPad &&
+        pos.y >= cellY - hitPad &&
+        pos.y <= cellY + metrics.tileSize + hitPad
       ) {
+        const liftedY = pointerType === "touch" ? pos.y - TOUCH_DRAG_LIFT_Y : pos.y;
+        const hoverCell = computeHoverCellFromPointer(pos, pointerType, metrics) || {
+          gx: pendingPlacement.gx,
+          gy: pendingPlacement.gy
+        };
         dragState = {
+          pointerId: event.pointerId,
+          pointerType,
+          startX: pos.x,
+          startY: pos.y,
+          isDragging: true,
           card: { ...pendingPlacement.card, rotation: pendingPlacement.rotation },
           pointerX: pos.x,
-          pointerY: pos.y,
-          hoverCell: { gx: pendingPlacement.gx, gy: pendingPlacement.gy }
+          pointerY: liftedY,
+          hoverCell,
+          hoverEval: evaluateConnection(
+            hoverCell.gx,
+            hoverCell.gy,
+            pendingPlacement.card,
+            pendingPlacement.rotation
+          )
         };
         pendingPlacement = null;
         return;
@@ -1009,12 +1093,18 @@ function handlePointerDown(event) {
     const hand = getViewerHand();
     const handRects = getHandCardRects(canvas, hand.length, handScrollX);
     for (let i = 0; i < handRects.length; i++) {
-      if (hitTestRect(pos.x, pos.y, handRects[i])) {
+      if (hitTestRect(pos.x, pos.y, handRects[i], hitPad)) {
         dragState = {
+          pointerId: event.pointerId,
+          pointerType,
+          startX: pos.x,
+          startY: pos.y,
+          isDragging: false,
           card: { ...hand[i] },
           pointerX: pos.x,
           pointerY: pos.y,
-          hoverCell: null
+          hoverCell: null,
+          hoverEval: null
         };
         return;
       }
@@ -1022,8 +1112,8 @@ function handlePointerDown(event) {
   }
 
   const viewport = getHandViewportRect(canvas);
-  if (hitTestRect(pos.x, pos.y, viewport)) {
-    handPanState = { startX: pos.x, initialScrollX: handScrollX, moved: false };
+  if (hitTestRect(pos.x, pos.y, viewport, hitPad)) {
+    handPanState = { startX: pos.x, initialScrollX: handScrollX };
     return;
   }
 
@@ -1039,6 +1129,31 @@ function handlePointerDown(event) {
 
 function handlePointerMove(event) {
   const pos = getCanvasPointerPos(event);
+  if (activePointers.has(event.pointerId)) {
+    activePointers.set(event.pointerId, { x: pos.x, y: pos.y });
+  }
+
+  if (pinchState && activePointers.size >= 2) {
+    const pMetrics = getTwoPointerMetrics();
+    if (pMetrics) {
+      const rawScale = pinchState.initialScale * (pMetrics.dist / pinchState.initialDist);
+      const nextScale = Math.min(2.2, Math.max(0.5, Number(rawScale.toFixed(2))));
+      const ratio = nextScale / pinchState.initialScale;
+      const cx = pinchState.boardCenterX;
+      const cy = pinchState.boardCenterY;
+
+      boardScale = nextScale;
+      boardPanX =
+        pMetrics.centerX -
+        cx -
+        (pinchState.centerX - cx - pinchState.initialPanX) * ratio;
+      boardPanY =
+        pMetrics.centerY -
+        cy -
+        (pinchState.centerY - cy - pinchState.initialPanY) * ratio;
+    }
+    return;
+  }
 
   if (handPanState) {
     const dx = pos.x - handPanState.startX;
@@ -1053,24 +1168,47 @@ function handlePointerMove(event) {
     return;
   }
 
-  if (!dragState) return;
+  if (!dragState || event.pointerId !== dragState.pointerId) return;
+
+  const movedDist = Math.hypot(pos.x - dragState.startX, pos.y - dragState.startY);
+  if (!dragState.isDragging && movedDist >= DRAG_THRESHOLD_PX) {
+    dragState.isDragging = true;
+  }
+
   dragState.pointerX = pos.x;
   dragState.pointerY = pos.y;
 
-  const metrics = getCanvasBoardMetrics(canvas, boardPanX, boardPanY, boardScale);
-  const inBoard = hitTestRect(pos.x, pos.y, metrics.boardRect);
-
-  if (!inBoard) {
+  if (!dragState.isDragging) {
     dragState.hoverCell = null;
+    dragState.hoverEval = null;
     return;
   }
 
-  const gx = Math.round((pos.x - metrics.tileSize / 2 - metrics.originX) / metrics.step);
-  const gy = Math.round((pos.y - metrics.tileSize / 2 - metrics.originY) / metrics.step);
-  dragState.hoverCell = { gx, gy };
+  const metrics = getCanvasBoardMetrics(canvas, boardPanX, boardPanY, boardScale);
+  const hoverCell = computeHoverCellFromPointer(pos, dragState.pointerType, metrics);
+  dragState.hoverCell = hoverCell;
+
+  if (hoverCell) {
+    dragState.hoverEval = evaluateConnection(
+      hoverCell.gx,
+      hoverCell.gy,
+      dragState.card,
+      dragState.card.rotation || 0
+    );
+  } else {
+    dragState.hoverEval = null;
+  }
 }
 
-function handlePointerUp() {
+function handlePointerUp(event) {
+  if (event && typeof event.pointerId === "number") {
+    activePointers.delete(event.pointerId);
+  }
+
+  if (activePointers.size < 2) {
+    pinchState = null;
+  }
+
   if (handPanState) {
     handPanState = null;
   }
@@ -1079,11 +1217,14 @@ function handlePointerUp() {
   }
 
   if (!dragState) return;
+  if (event && typeof event.pointerId === "number" && event.pointerId !== dragState.pointerId) {
+    return;
+  }
 
-  const { card, hoverCell } = dragState;
+  const { card, hoverCell, isDragging } = dragState;
   dragState = null;
 
-  if (!hoverCell) {
+  if (!isDragging || !hoverCell) {
     return;
   }
 
@@ -1208,6 +1349,8 @@ export async function mountGameScreen(config) {
   boardPanY = 0;
   boardScale = 1;
   boardPanState = null;
+  activePointers.clear();
+  pinchState = null;
   dragState = null;
   pendingPlacement = null;
   lastButtonRects = {};
@@ -1280,6 +1423,7 @@ export async function mountGameScreen(config) {
 canvas.addEventListener("pointerdown", handlePointerDown);
 window.addEventListener("pointermove", handlePointerMove);
 window.addEventListener("pointerup", handlePointerUp);
+window.addEventListener("pointercancel", handlePointerUp);
 canvas.addEventListener("wheel", handleWheel, { passive: false });
 
 returnLobbyBtn.addEventListener("click", () => {
@@ -1293,6 +1437,8 @@ returnLobbyBtn.addEventListener("click", () => {
   pendingPlacement = null;
   handPanState = null;
   boardPanState = null;
+  activePointers.clear();
+  pinchState = null;
   if (typeof exitCallback === "function") {
     exitCallback();
   }
