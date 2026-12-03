@@ -10,25 +10,22 @@
     }
 
     html, body {
+      margin: 0;
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
       overscroll-behavior: none;
+      touch-action: none;
     }
 
     body {
-      margin: 0;
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: #f3f4f6;
       color: #111827;
       display: flex;
       justify-content: center;
       align-items: center;
-      min-height: 100dvh;
       padding: 16px;
-    }
-
-    body.in-game {
-      overflow: hidden;
-      height: 100dvh;
-      touch-action: none;
     }
 
     .screen {
@@ -67,6 +64,7 @@
       border: 1px solid #cbd5e1;
       border-radius: 8px;
       font-size: 16px;
+      touch-action: manipulation;
     }
 
     .code-input {
@@ -307,8 +305,15 @@
 
   <script type="module" src="./lobby.js"></script>
   <script type="module" src="./game.js"></script>
+  <script>
+    document.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.target && e.target.closest("input, textarea")) return;
+        e.preventDefault();
+      },
+      { passive: false }
+    );
+  </script>
 </body>
 </html>
-
-
-<FollowUp label="lobby.js側のスクロールロック切り替えコードも出す？" query="lobby.js でゲーム画面の切り替えに合わせて body.in-game を付け外しする部分のコードを見せてください。"/>
