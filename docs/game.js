@@ -904,6 +904,9 @@ function getTwoPointerMetrics() {
 
 function handlePointerDown(event) {
   if (!sessionState) return;
+  if (event.pointerType === "touch" && event.cancelable) {
+    event.preventDefault();
+  }
   const pos = getCanvasPointerPos(event);
   const pointerType = event.pointerType || "mouse";
   activePointers.set(event.pointerId, { x: pos.x, y: pos.y });
@@ -1128,6 +1131,9 @@ function handlePointerDown(event) {
 }
 
 function handlePointerMove(event) {
+  if (event.pointerType === "touch" && event.cancelable) {
+    event.preventDefault();
+  }
   const pos = getCanvasPointerPos(event);
   if (activePointers.has(event.pointerId)) {
     activePointers.set(event.pointerId, { x: pos.x, y: pos.y });
@@ -1420,10 +1426,11 @@ export async function mountGameScreen(config) {
   animationFrameId = requestAnimationFrame(loop);
 }
 
-canvas.addEventListener("pointerdown", handlePointerDown);
-window.addEventListener("pointermove", handlePointerMove);
+canvas.addEventListener("pointerdown", handlePointerDown, { passive: false });
+window.addEventListener("pointermove", handlePointerMove, { passive: false });
 window.addEventListener("pointerup", handlePointerUp);
 window.addEventListener("pointercancel", handlePointerUp);
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 canvas.addEventListener("wheel", handleWheel, { passive: false });
 
 returnLobbyBtn.addEventListener("click", () => {

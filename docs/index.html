@@ -35,6 +35,7 @@
       overflow: hidden;
       overscroll-behavior: none;
       touch-action: none;
+      padding: 6px;
     }
 
     .screen {
@@ -50,6 +51,20 @@
 
     .screen.active {
       display: block;
+    }
+
+    body.in-game #game-screen.active {
+      width: 100%;
+      max-width: 900px;
+      max-height: calc(100dvh - 12px);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 12px;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
 
     h1, h2 {
@@ -185,22 +200,19 @@
       color: #4b5563;
     }
 
-    body.in-game #game-screen {
-      user-select: none;
-      -webkit-user-select: none;
-      -webkit-touch-callout: none;
-    }
-
     #game-canvas {
       display: block;
       width: 100%;
       max-width: 850px;
+      max-height: calc(100dvh - 110px);
       height: auto;
+      object-fit: contain;
       border: 2px solid #1f2937;
       border-radius: 8px;
       background: #0f172a;
       margin: 10px auto 0;
       touch-action: none;
+      overscroll-behavior: none;
       user-select: none;
       -webkit-user-select: none;
       -webkit-touch-callout: none;
@@ -212,6 +224,7 @@
       justify-content: space-between;
       align-items: center;
       gap: 8px;
+      flex-shrink: 0;
     }
 
     @media (max-width: 640px) {
@@ -321,23 +334,47 @@
     <canvas id="game-canvas" width="850" height="480"></canvas>
   </section>
 
-  <script type="module" src="./lobby.js"></script>
-  <script type="module" src="./game.js"></script>
   <script>
-    document.addEventListener(
-      "touchmove",
-      (e) => {
+    (function () {
+      const gameScreen = document.getElementById("game-screen");
+
+      function syncInGameBodyClass() {
+        if (!gameScreen) return;
+        const style = window.getComputedStyle(gameScreen);
+        const isVisible =
+          gameScreen.classList.contains("active") ||
+          (style.display !== "none" && gameScreen.offsetParent !== null);
+        document.body.classList.toggle("in-game", Boolean(isVisible));
+      }
+
+      if (gameScreen) {
+        const observer = new MutationObserver(syncInGameBodyClass);
+        observer.observe(gameScreen, {
+          attributes: true,
+          attributeFilter: ["class", "style"]
+        });
+      }
+      window.addEventListener("DOMContentLoaded", syncInGameBodyClass);
+      syncInGameBodyClass();
+
+      document.addEventListener(
+        "touchmove",
+        (e) => {
+          if (!document.body.classList.contains("in-game")) return;
+          if (e.target && e.target.closest("input, textarea, select")) return;
+          if (e.cancelable) e.preventDefault();
+        },
+        { passive: false }
+      );
+
+      document.addEventListener("selectstart", (e) => {
         if (!document.body.classList.contains("in-game")) return;
         if (e.target && e.target.closest("input, textarea, select")) return;
-        if (e.cancelable) e.preventDefault();
-      },
-      { passive: false }
-    );
-    document.addEventListener("selectstart", (e) => {
-      if (!document.body.classList.contains("in-game")) return;
-      if (e.target && e.target.closest("input, textarea, select")) return;
-      e.preventDefault();
-    });
+        e.preventDefault();
+      });
+    })();
   </script>
+  <script type="module" src="./lobby.js"></script>
+  <script type="module" src="./game.js"></script>
 </body>
 </html>
