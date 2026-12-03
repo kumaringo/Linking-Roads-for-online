@@ -1,3 +1,9 @@
+import {
+  ref,
+  get,
+  update,
+  onValue
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 import { CARD_CODES, parseCardCode, rotateCardCode } from "./card.js";
 import {
   drawGameFrame,
@@ -8,7 +14,6 @@ import {
 } from "./draw.js";
 
 const INITIAL_HAND_SIZE = 7;
-const ROOMS_STORAGE_KEY = "game_rooms_v1";
 const BLACK_EDGE_CODE = 4;
 
 const canvas = document.getElementById("game-canvas");
@@ -21,6 +26,8 @@ const returnLobbyBtn = document.getElementById("return-lobby-btn");
 let animationFrameId = null;
 let exitCallback = null;
 let sessionState = null;
+let dbInstance = null;
+let unsubscribeGameState = null;
 
 let sharedDeck = [];
 let handsByPlayer = {};
@@ -61,22 +68,22 @@ let dragState = null;
 let pendingPlacement = null;
 let lastButtonRects = {};
 
-function loadRooms() {
-  try {
-    return JSON.parse(localStorage.getItem(ROOMS_STORAGE_KEY) || "{}");
-  } catch {
-    return {};
-  }
-}
-
-function saveRooms(rooms) {
-  localStorage.setItem(ROOMS_STORAGE_KEY, JSON.stringify(rooms));
+function gameStateRef() {
+  if (!dbInstance || !sessionState || !sessionState.roomCode) return null;
+  return ref(dbInstance, `rooms/${sessionState.roomCode}/gameState`);
 }
 
 function clearResetTimer() {
   if (resetTimerId) {
     clearTimeout(resetTimerId);
     resetTimerId = null;
+  }
+}
+
+function detachGameListener() {
+  if (typeof unsubscribeGameState === "function") {
+    unsubscribeGameState();
+    unsubscribeGameState = null;
   }
 }
 
@@ -158,71 +165,144 @@ function recordPlayerEmptyHand(playerName) {
   }
 }
 
-function persistSharedGameState() {
-  if (!sessionState || !sessionState.roomCode) return;
-  const rooms = loadRooms();
-  const room = rooms[sessionState.roomCode];
-  if (!room) return;
+function serializeCard(card) {
+  if (!card) return null;
+  return {
+    uid: card.uid || "",
+    id: card.id || 0,
+    num: card.num || 0,
+    edges: {
+      top: card.edges ? card.edges.top : 0,
+      right: card.edges ? card.edges.right : 0,
+      bottom: card.edges ? card.edges.bottom : 0,
+      left: card.edges ? card.edges.left : 0
+    },
+    raw: Array.isArray(card.raw) ? [...card.raw] : [0, 0, 0, 0, 0],
+    rotation: typeof card.rotation === "number" ? card.rotation : 0
+  };
+}
 
-  room.gameState = {
-    sharedDeck,
-    handsByPlayer,
-    boardCells,
+function deserializeCard(card) {
+  if (!card) return null;
+  const raw = Array.isArray(card.raw) ? card.raw : [0, 0, 0, 0, 0];
+  return {
+    uid: card.uid || `card_${Math.random().toString(36).slice(2, 8)}`,
+    id: card.id || 0,
+    num: typeof card.num === "number" ? card.num : raw[0] || 0,
+    edges: card.edges && typeof card.edges === "object"
+      ? card.edges
+      : { top: raw[1] || 0, right: raw[2] || 0, bottom: raw[3] || 0, left: raw[4] || 0 },
+    raw: [...raw],
+    rotation: typeof card.rotation === "number" ? card.rotation : 0
+  };
+}
+
+function buildSerializedGameState() {
+  const players = getAllSessionPlayers();
+  const serializedHands = {};
+  for (const name of players) {
+    const h = Array.isArray(handsByPlayer[name]) ? handsByPlayer[name] : [];
+    serializedHands[name] = h.map(serializeCard);
+  }
+
+  const serializedBoard = {};
+  for (const [key, entry] of Object.entries(boardCells || {})) {
+    if (!entry) continue;
+    serializedBoard[key] = {
+      gx: entry.gx,
+      gy: entry.gy,
+      card: serializeCard(entry.card)
+    };
+  }
+
+  return {
+    sharedDeck: Array.isArray(sharedDeck) ? sharedDeck.map(serializeCard) : [],
+    handsByPlayer: serializedHands,
+    boardCells: serializedBoard,
     currentTurnIndex,
     hasDrawnThisTurn,
     pendingPenaltyCount,
-    lastConnectorName,
-    lastPlacedCell,
-    boardResetNotice,
+    lastConnectorName: lastConnectorName || "",
+    lastPlacedCell:
+      lastPlacedCell && typeof lastPlacedCell.gx === "number"
+        ? { gx: lastPlacedCell.gx, gy: lastPlacedCell.gy }
+        : null,
+    boardResetNotice: boardResetNotice || "",
     consecutivePassCount,
-    firstPassPlayerName,
-    finishedOrder,
-    rankings,
+    firstPassPlayerName: firstPassPlayerName || "",
+    finishedOrder: Array.isArray(finishedOrder) ? finishedOrder : [],
+    rankings: Array.isArray(rankings) ? rankings : [],
     isGameFinished,
-    finishReason,
-    resetPhase,
-    resetTargetPlayer,
-    selectedResetCardUid
+    finishReason: finishReason || "",
+    resetPhase: resetPhase || "none",
+    resetTargetPlayer: resetTargetPlayer || "",
+    selectedResetCardUid: selectedResetCardUid || ""
   };
-  saveRooms(rooms);
 }
 
-function syncFromSharedRoomState() {
-  if (!sessionState || !sessionState.roomCode) return;
-  const rooms = loadRooms();
-  const room = rooms[sessionState.roomCode];
-  if (!room || !room.gameState) return;
+function applyGameStateSnapshot(rawState) {
+  if (!rawState || typeof rawState !== "object") return;
 
-  sharedDeck = Array.isArray(room.gameState.sharedDeck) ? room.gameState.sharedDeck : [];
-  handsByPlayer =
-    room.gameState.handsByPlayer && typeof room.gameState.handsByPlayer === "object"
-      ? room.gameState.handsByPlayer
-      : {};
-  boardCells =
-    room.gameState.boardCells && typeof room.gameState.boardCells === "object"
-      ? room.gameState.boardCells
-      : {};
+  sharedDeck = Array.isArray(rawState.sharedDeck)
+    ? rawState.sharedDeck.map(deserializeCard).filter(Boolean)
+    : [];
+
+  const nextHands = {};
+  const players = getAllSessionPlayers();
+  for (const name of players) {
+    const list = rawState.handsByPlayer && rawState.handsByPlayer[name];
+    if (Array.isArray(list)) {
+      nextHands[name] = list.map(deserializeCard).filter(Boolean);
+    } else if (list && typeof list === "object") {
+      nextHands[name] = Object.values(list).map(deserializeCard).filter(Boolean);
+    } else {
+      nextHands[name] = [];
+    }
+  }
+  handsByPlayer = nextHands;
+
+  const nextBoard = {};
+  if (rawState.boardCells && typeof rawState.boardCells === "object") {
+    for (const [key, entry] of Object.entries(rawState.boardCells)) {
+      if (!entry || !entry.card) continue;
+      nextBoard[key] = {
+        gx: Number(entry.gx) || 0,
+        gy: Number(entry.gy) || 0,
+        card: deserializeCard(entry.card)
+      };
+    }
+  }
+  boardCells = nextBoard;
+
   currentTurnIndex =
-    typeof room.gameState.currentTurnIndex === "number" ? room.gameState.currentTurnIndex : 0;
-  hasDrawnThisTurn = Boolean(room.gameState.hasDrawnThisTurn);
+    typeof rawState.currentTurnIndex === "number" ? rawState.currentTurnIndex : 0;
+  hasDrawnThisTurn = Boolean(rawState.hasDrawnThisTurn);
   pendingPenaltyCount =
-    typeof room.gameState.pendingPenaltyCount === "number" ? room.gameState.pendingPenaltyCount : 0;
-  lastConnectorName = room.gameState.lastConnectorName || null;
+    typeof rawState.pendingPenaltyCount === "number" ? rawState.pendingPenaltyCount : 0;
+  lastConnectorName = rawState.lastConnectorName || null;
   lastPlacedCell =
-    room.gameState.lastPlacedCell && typeof room.gameState.lastPlacedCell.gx === "number"
-      ? room.gameState.lastPlacedCell
+    rawState.lastPlacedCell && typeof rawState.lastPlacedCell.gx === "number"
+      ? { gx: Number(rawState.lastPlacedCell.gx), gy: Number(rawState.lastPlacedCell.gy) }
       : null;
-  boardResetNotice = room.gameState.boardResetNotice || "";
+  boardResetNotice = rawState.boardResetNotice || "";
   consecutivePassCount =
-    typeof room.gameState.consecutivePassCount === "number" ? room.gameState.consecutivePassCount : 0;
-  firstPassPlayerName = room.gameState.firstPassPlayerName || null;
-  finishedOrder = Array.isArray(room.gameState.finishedOrder) ? room.gameState.finishedOrder : [];
-  rankings = Array.isArray(room.gameState.rankings) ? room.gameState.rankings : [];
-  isGameFinished = Boolean(room.gameState.isGameFinished);
-  finishReason = room.gameState.finishReason || "";
-  resetPhase = room.gameState.resetPhase || "none";
-  resetTargetPlayer = room.gameState.resetTargetPlayer || null;
-  selectedResetCardUid = room.gameState.selectedResetCardUid || null;
+    typeof rawState.consecutivePassCount === "number" ? rawState.consecutivePassCount : 0;
+  firstPassPlayerName = rawState.firstPassPlayerName || null;
+  finishedOrder = Array.isArray(rawState.finishedOrder) ? rawState.finishedOrder : [];
+  rankings = Array.isArray(rawState.rankings) ? rawState.rankings : [];
+  isGameFinished = Boolean(rawState.isGameFinished);
+  finishReason = rawState.finishReason || "";
+  resetPhase = rawState.resetPhase || "none";
+  resetTargetPlayer = rawState.resetTargetPlayer || null;
+  selectedResetCardUid = rawState.selectedResetCardUid || null;
+}
+
+function persistSharedGameState() {
+  const targetRef = gameStateRef();
+  if (!targetRef) return;
+  update(targetRef, buildSerializedGameState()).catch((err) => {
+    console.error("Failed to sync gameState to Firebase:", err);
+  });
 }
 
 function shuffleCards(cards) {
@@ -656,11 +736,6 @@ function executePenaltyDraw() {
   persistSharedGameState();
 }
 
-/**
- * パス処理：
- * パスが1周続いた場合、一度盤面を完全に消し切ってから、
- * 山札から1枚引いて (0, 0) に配置し、最初にパスをしたプレイヤーから置ける状態にする。
- */
 function passCurrentTurn() {
   if (
     isGameFinished ||
@@ -685,14 +760,12 @@ function passCurrentTurn() {
   if (consecutivePassCount >= eligibleCount) {
     const firstPassIdx = players.indexOf(firstPassPlayerName);
 
-    // 1. 盤面を完全に消し切る
     boardCells = {};
     lastPlacedCell = null;
     boardPanX = 0;
     boardPanY = 0;
     boardScale = 1;
 
-    // 2. 山札から1枚配置
     let drewLastDeckCard = false;
     if (sharedDeck.length > 0) {
       drewLastDeckCard = sharedDeck.length === 1;
@@ -708,7 +781,6 @@ function passCurrentTurn() {
       lastPlacedCell = { gx: 0, gy: 0 };
     }
 
-    // 3. 最初にパスをしたプレイヤーから置ける状態にする
     if (firstPassIdx >= 0) {
       currentTurnIndex = firstPassIdx;
     }
@@ -783,7 +855,6 @@ function confirmPending() {
     return;
   }
 
-  // ペナルティドローを累積する
   const nextPenalty = card && card.num > 0 ? pendingPenaltyCount + card.num : 0;
   advanceTurnToNextPlayer(nextPenalty);
 }
@@ -1120,57 +1191,16 @@ function loop(timestamp) {
   animationFrameId = requestAnimationFrame(loop);
 }
 
-export function mountGameScreen(config) {
+export async function mountGameScreen(config) {
   sessionState = config;
+  dbInstance = config.db || null;
   exitCallback = config.onExitToLobby || null;
+  detachGameListener();
 
   const playerList =
     Array.isArray(config.players) && config.players.length > 0
       ? config.players
       : [config.playerName || "Player"];
-
-  const rooms = loadRooms();
-  const room = rooms[config.roomCode];
-
-  if (room && room.gameState) {
-    syncFromSharedRoomState();
-  } else {
-    const initialDeck = createDeck(true);
-    const dealt = dealHandsToPlayers(initialDeck, playerList, INITIAL_HAND_SIZE);
-    handsByPlayer = dealt.hands;
-
-    const nextDeck = [...dealt.remainingDeck];
-    boardCells = {};
-    if (nextDeck.length > 0) {
-      const starterCard = nextDeck.shift();
-      boardCells[cellKey(0, 0)] = {
-        gx: 0,
-        gy: 0,
-        card: {
-          ...starterCard,
-          rotation: 0
-        }
-      };
-    }
-
-    sharedDeck = nextDeck;
-    currentTurnIndex = 0;
-    hasDrawnThisTurn = false;
-    pendingPenaltyCount = 0;
-    lastConnectorName = null;
-    lastPlacedCell = null;
-    boardResetNotice = "";
-    consecutivePassCount = 0;
-    firstPassPlayerName = null;
-    finishedOrder = [];
-    rankings = [];
-    isGameFinished = false;
-    finishReason = "";
-    resetPhase = "none";
-    resetTargetPlayer = null;
-    selectedResetCardUid = null;
-    persistSharedGameState();
-  }
 
   handScrollX = 0;
   handPanState = null;
@@ -1185,17 +1215,67 @@ export function mountGameScreen(config) {
   roomLabelEl.textContent = `ルーム: ${config.roomCode}`;
   playerLabelEl.textContent = ` / プレイヤー: ${config.playerName}（${config.maxPlayers}人設定）`;
 
+  const targetRef = gameStateRef();
+  if (targetRef) {
+    try {
+      const snap = await get(targetRef);
+      if (snap.exists()) {
+        applyGameStateSnapshot(snap.val());
+      } else {
+        const initialDeck = createDeck(true);
+        const dealt = dealHandsToPlayers(initialDeck, playerList, INITIAL_HAND_SIZE);
+        handsByPlayer = dealt.hands;
+
+        const nextDeck = [...dealt.remainingDeck];
+        boardCells = {};
+        if (nextDeck.length > 0) {
+          const starterCard = nextDeck.shift();
+          boardCells[cellKey(0, 0)] = {
+            gx: 0,
+            gy: 0,
+            card: {
+              ...starterCard,
+              rotation: 0
+            }
+          };
+        }
+
+        sharedDeck = nextDeck;
+        currentTurnIndex = 0;
+        hasDrawnThisTurn = false;
+        pendingPenaltyCount = 0;
+        lastConnectorName = null;
+        lastPlacedCell = null;
+        boardResetNotice = "";
+        consecutivePassCount = 0;
+        firstPassPlayerName = null;
+        finishedOrder = [];
+        rankings = [];
+        isGameFinished = false;
+        finishReason = "";
+        resetPhase = "none";
+        resetTargetPlayer = null;
+        selectedResetCardUid = null;
+
+        await update(targetRef, buildSerializedGameState());
+      }
+    } catch (err) {
+      console.error("Failed to initialize gameState:", err);
+    }
+
+    unsubscribeGameState = onValue(targetRef, (snap) => {
+      if (!sessionState || !dbInstance) return;
+      if (snap.exists()) {
+        applyGameStateSnapshot(snap.val());
+      }
+    });
+  }
+
   if (animationFrameId) {
     cancelAnimationFrame(animationFrameId);
   }
   animationFrameId = requestAnimationFrame(loop);
 }
-
-window.addEventListener("storage", (event) => {
-  if (event.key === ROOMS_STORAGE_KEY && sessionState) {
-    syncFromSharedRoomState();
-  }
-});
 
 canvas.addEventListener("pointerdown", handlePointerDown);
 window.addEventListener("pointermove", handlePointerMove);
@@ -1204,6 +1284,7 @@ canvas.addEventListener("wheel", handleWheel, { passive: false });
 
 returnLobbyBtn.addEventListener("click", () => {
   clearResetTimer();
+  detachGameListener();
   if (animationFrameId) {
     cancelAnimationFrame(animationFrameId);
     animationFrameId = null;

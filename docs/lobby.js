@@ -1,8 +1,27 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+import {
+  getDatabase,
+  ref,
+  set,
+  get,
+  update,
+  remove,
+  onValue
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 import { mountGameScreen } from "./game.js";
 
-const STORAGE_KEYS = {
-  ROOMS: "game_rooms_v1"
+const firebaseConfig = {
+  apiKey: "AIzaSyB-5UboOtE79vkJ17djpHCJofJLcixCH_E",
+  authDomain: "linking-roads-for-online.firebaseapp.com",
+  databaseURL: "https://linking-roads-for-online-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "linking-roads-for-online",
+  storageBucket: "linking-roads-for-online.firebasestorage.app",
+  messagingSenderId: "571111065223",
+  appId: "1:571111065223:web:b01182c79c53f85b35da22"
 };
+
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
 
 const els = {
   lobbyScreen: document.getElementById("lobby-screen"),
@@ -41,31 +60,79 @@ let currentRoomCode = null;
 let activePlayerName = null;
 let isInGame = false;
 let gameStartTimerId = null;
+let unsubscribeRoom = null;
 
 function generateRandomPlayerName() {
   const num = String(Math.floor(100 + Math.random() * 900));
   return `Player_${num}`;
 }
 
-function loadRooms() {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEYS.ROOMS) || "{}");
-  } catch {
-    return {};
+function roomRef(code) {
+  return ref(db, `rooms/${code}`);
+}
+
+function normalizePlayersList(rawPlayers) {
+  if (!rawPlayers) return [];
+  const arr = Array.isArray(rawPlayers) ? rawPlayers : Object.values(rawPlayers);
+  return arr
+    .filter((p) => p && typeof p.name === "string")
+    .map((p) => ({
+      name: p.name,
+      ready: Boolean(p.ready)
+    }));
+}
+
+function normalizeRoom(rawRoom, fallbackCode = "") {
+  if (!rawRoom || typeof rawRoom !== "object") return null;
+  return {
+    code: rawRoom.code || fallbackCode,
+    maxPlayers: Number(rawRoom.maxPlayers) || 0,
+    started: Boolean(rawRoom.started),
+    gameState: rawRoom.gameState || null,
+    players: normalizePlayersList(rawRoom.players),
+    createdAt: rawRoom.createdAt || Date.now()
+  };
+}
+
+function detachRoomListener() {
+  if (typeof unsubscribeRoom === "function") {
+    unsubscribeRoom();
+    unsubscribeRoom = null;
   }
 }
 
-function saveRooms(rooms) {
-  localStorage.setItem(STORAGE_KEYS.ROOMS, JSON.stringify(rooms));
+function attachRoomListener(roomCode) {
+  detachRoomListener();
+  unsubscribeRoom = onValue(roomRef(roomCode), (snapshot) => {
+    if (!currentRoomCode || currentRoomCode !== roomCode) return;
+
+    if (!snapshot.exists()) {
+      if (gameStartTimerId) {
+        clearTimeout(gameStartTimerId);
+        gameStartTimerId = null;
+      }
+      currentRoomCode = null;
+      isInGame = false;
+      showLobbyStep("login");
+      return;
+    }
+
+    const room = normalizeRoom(snapshot.val(), roomCode);
+    if (!room) return;
+
+    if (!isInGame) {
+      renderWaitingRoom(room);
+    }
+  });
 }
 
-function generateFourDigitCode(existingRooms) {
+function generateFourDigitCode(existingRoomsObj = {}) {
   let code = "";
   let guard = 0;
   do {
     code = String(Math.floor(Math.random() * 10000)).padStart(4, "0");
     guard += 1;
-  } while (existingRooms[code] && guard < 100);
+  } while (existingRoomsObj && existingRoomsObj[code] && guard < 100);
   return code;
 }
 
@@ -113,33 +180,47 @@ function enterGameForEveryone(roomCode, room, playerName) {
   const playerNames = room.players.map((p) => p.name);
 
   mountGameScreen({
+    db,
     roomCode,
     playerName,
     maxPlayers: room.maxPlayers,
     players: playerNames,
-    onExitToLobby: () => {
-      const rooms = loadRooms();
-      const target = rooms[roomCode];
-      if (target) {
-        target.started = false;
-        target.gameState = null;
-        target.players = target.players.map((p) => ({ ...p, ready: false }));
-        saveRooms(rooms);
+    onExitToLobby: async () => {
+      try {
+        const snap = await get(roomRef(roomCode));
+        if (snap.exists()) {
+          const latest = normalizeRoom(snap.val(), roomCode);
+          const resetPlayers = (latest ? latest.players : room.players).map((p) => ({
+            ...p,
+            ready: false
+          }));
+          await update(roomRef(roomCode), {
+            started: false,
+            gameState: null,
+            players: resetPlayers
+          });
+        }
+      } catch (err) {
+        console.error("Failed to reset room on return to lobby:", err);
       }
-      renderWaitingRoom(roomCode);
+
+      isInGame = false;
+      const snapAfter = await get(roomRef(roomCode));
+      if (snapAfter.exists()) {
+        renderWaitingRoom(normalizeRoom(snapAfter.val(), roomCode));
+      }
       showLobbyStep("waiting");
     }
   });
 }
 
-function renderWaitingRoom(roomCode) {
-  const rooms = loadRooms();
-  const room = rooms[roomCode];
+function renderWaitingRoom(room) {
   if (!room) {
     showLobbyStep("login");
     return;
   }
 
+  const roomCode = room.code;
   const maxPlayers = Number(room.maxPlayers) || 0;
   const isFull = hasRequiredPlayerCount(room);
 
@@ -186,50 +267,74 @@ function renderWaitingRoom(roomCode) {
   }
 
   if (!room.started && allReady) {
-    room.started = true;
-    saveRooms(rooms);
+    update(roomRef(roomCode), { started: true }).catch((err) => {
+      console.error("Failed to mark room started:", err);
+    });
   } else if (room.started && !allReady) {
-    room.started = false;
-    saveRooms(rooms);
+    update(roomRef(roomCode), { started: false }).catch((err) => {
+      console.error("Failed to mark room not started:", err);
+    });
   }
 
-  if (room.started && allReady && !isInGame) {
+  if (allReady && !isInGame) {
     if (gameStartTimerId) {
       clearTimeout(gameStartTimerId);
     }
-    gameStartTimerId = setTimeout(() => {
-      const latestRooms = loadRooms();
-      const latestRoom = latestRooms[roomCode] || room;
-      if (!areAllPlayersReady(latestRoom)) return;
-      const currentName = activePlayerName || "Player";
-      enterGameForEveryone(roomCode, latestRoom, currentName);
+    gameStartTimerId = setTimeout(async () => {
+      try {
+        const snap = await get(roomRef(roomCode));
+        if (!snap.exists()) return;
+        const latestRoom = normalizeRoom(snap.val(), roomCode);
+        if (!latestRoom || !areAllPlayersReady(latestRoom) || isInGame) return;
+        const currentName = activePlayerName || "Player";
+        enterGameForEveryone(roomCode, latestRoom, currentName);
+      } catch (err) {
+        console.error("Failed to start game:", err);
+      }
     }, 250);
   }
 }
 
-function leaveCurrentRoom() {
+async function leaveCurrentRoom() {
   if (gameStartTimerId) {
     clearTimeout(gameStartTimerId);
     gameStartTimerId = null;
   }
 
-  if (currentRoomCode && activePlayerName) {
-    const rooms = loadRooms();
-    const room = rooms[currentRoomCode];
-    if (room) {
-      room.players = room.players
-        .filter((p) => p.name !== activePlayerName)
-        .map((p) => ({ ...p, ready: false }));
-      if (room.players.length === 0) {
-        delete rooms[currentRoomCode];
-      } else {
-        room.started = false;
-      }
-      saveRooms(rooms);
-    }
-  }
+  const targetCode = currentRoomCode;
+  const targetName = activePlayerName;
+
   currentRoomCode = null;
   activePlayerName = null;
+  isInGame = false;
+  detachRoomListener();
+
+  if (targetCode && targetName) {
+    try {
+      const snap = await get(roomRef(targetCode));
+      if (snap.exists()) {
+        const room = normalizeRoom(snap.val(), targetCode);
+        if (room) {
+          const nextPlayers = room.players
+            .filter((p) => p.name !== targetName)
+            .map((p) => ({ ...p, ready: false }));
+
+          if (nextPlayers.length === 0) {
+            await remove(roomRef(targetCode));
+          } else {
+            await update(roomRef(targetCode), {
+              players: nextPlayers,
+              started: false,
+              gameState: null
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Failed to leave room:", err);
+    }
+  }
+
   els.nameInput.value = generateRandomPlayerName();
   showLobbyStep("login");
 }
@@ -261,7 +366,7 @@ els.backFromJoinBtn.addEventListener("click", () => {
   showLobbyStep("login");
 });
 
-els.confirmJoinBtn.addEventListener("click", () => {
+els.confirmJoinBtn.addEventListener("click", async () => {
   const playerName = activePlayerName || getValidatedName();
   if (!playerName) return;
 
@@ -272,80 +377,116 @@ els.confirmJoinBtn.addEventListener("click", () => {
     return;
   }
 
-  const rooms = loadRooms();
-  const targetRoom = rooms[normalizedCode];
-  if (!targetRoom) {
-    els.joinError.textContent = `ルーム番号「${normalizedCode}」が見つかりません。`;
-    return;
-  }
-
-  const existingPlayer = targetRoom.players.find((p) => p.name === playerName);
-  if (!existingPlayer) {
-    if (targetRoom.players.length >= targetRoom.maxPlayers) {
-      els.joinError.textContent = `このルームは満員（${targetRoom.maxPlayers}人）です。`;
+  try {
+    const snap = await get(roomRef(normalizedCode));
+    if (!snap.exists()) {
+      els.joinError.textContent = `ルーム番号「${normalizedCode}」が見つかりません。`;
       return;
     }
-    targetRoom.players = targetRoom.players.map((p) => ({ ...p, ready: false }));
-    targetRoom.players.push({ name: playerName, ready: false });
-    targetRoom.started = false;
-    saveRooms(rooms);
-  }
 
-  activePlayerName = playerName;
-  currentRoomCode = normalizedCode;
-  els.joinError.textContent = "";
-  renderWaitingRoom(normalizedCode);
-  showLobbyStep("waiting");
+    const targetRoom = normalizeRoom(snap.val(), normalizedCode);
+    if (!targetRoom) {
+      els.joinError.textContent = `ルーム番号「${normalizedCode}」が見つかりません。`;
+      return;
+    }
+
+    const existingPlayer = targetRoom.players.find((p) => p.name === playerName);
+    let nextPlayers = targetRoom.players;
+
+    if (!existingPlayer) {
+      if (targetRoom.players.length >= targetRoom.maxPlayers) {
+        els.joinError.textContent = `このルームは満員（${targetRoom.maxPlayers}人）です。`;
+        return;
+      }
+      nextPlayers = [
+        ...targetRoom.players.map((p) => ({ ...p, ready: false })),
+        { name: playerName, ready: false }
+      ];
+      await update(roomRef(normalizedCode), {
+        players: nextPlayers,
+        started: false
+      });
+    }
+
+    const updatedRoom = {
+      ...targetRoom,
+      players: nextPlayers,
+      started: existingPlayer ? targetRoom.started : false
+    };
+
+    activePlayerName = playerName;
+    currentRoomCode = normalizedCode;
+    els.joinError.textContent = "";
+    attachRoomListener(normalizedCode);
+    renderWaitingRoom(updatedRoom);
+    showLobbyStep("waiting");
+  } catch (err) {
+    console.error("Failed to join room:", err);
+    els.joinError.textContent = "通信エラーが発生しました。時間をおいて再度お試しください。";
+  }
 });
 
 els.backFromSettingsBtn.addEventListener("click", () => {
   showLobbyStep("login");
 });
 
-els.nextToWaitingBtn.addEventListener("click", () => {
+els.nextToWaitingBtn.addEventListener("click", async () => {
   const playerName = getValidatedName() || activePlayerName;
   if (!playerName) return;
 
   const selectedRadio = document.querySelector('input[name="player-count"]:checked');
   const maxPlayers = selectedRadio ? Number(selectedRadio.value) : 3;
 
-  const rooms = loadRooms();
-  const code = generateFourDigitCode(rooms);
+  try {
+    const allRoomsSnap = await get(ref(db, "rooms"));
+    const existingRooms = allRoomsSnap.exists() ? allRoomsSnap.val() : {};
+    const code = generateFourDigitCode(existingRooms);
 
-  rooms[code] = {
-    code,
-    maxPlayers,
-    started: false,
-    gameState: null,
-    players: [{ name: playerName, ready: false }],
-    createdAt: Date.now()
-  };
-  saveRooms(rooms);
+    const newRoom = {
+      code,
+      maxPlayers,
+      started: false,
+      gameState: null,
+      players: [{ name: playerName, ready: false }],
+      createdAt: Date.now()
+    };
 
-  activePlayerName = playerName;
-  currentRoomCode = code;
-  renderWaitingRoom(code);
-  showLobbyStep("waiting");
+    await set(roomRef(code), newRoom);
+
+    activePlayerName = playerName;
+    currentRoomCode = code;
+    attachRoomListener(code);
+    renderWaitingRoom(newRoom);
+    showLobbyStep("waiting");
+  } catch (err) {
+    console.error("Failed to create room:", err);
+    els.lobbyError.textContent = "ルーム作成に失敗しました。通信環境を確認してください。";
+  }
 });
 
-els.toggleReadyBtn.addEventListener("click", () => {
+els.toggleReadyBtn.addEventListener("click", async () => {
   if (!currentRoomCode || !activePlayerName) return;
-  const rooms = loadRooms();
-  const room = rooms[currentRoomCode];
-  if (!room || !hasRequiredPlayerCount(room)) return;
 
-  room.players = room.players.map((p) =>
-    p.name === activePlayerName ? { ...p, ready: !p.ready } : p
-  );
-  room.started = areAllPlayersReady(room);
-  saveRooms(rooms);
+  try {
+    const snap = await get(roomRef(currentRoomCode));
+    if (!snap.exists()) return;
+    const room = normalizeRoom(snap.val(), currentRoomCode);
+    if (!room || !hasRequiredPlayerCount(room)) return;
 
-  renderWaitingRoom(currentRoomCode);
-});
+    const nextPlayers = room.players.map((p) =>
+      p.name === activePlayerName ? { ...p, ready: !p.ready } : p
+    );
+    const nextRoom = { ...room, players: nextPlayers };
+    const nextStarted = areAllPlayersReady(nextRoom);
 
-window.addEventListener("storage", (event) => {
-  if (event.key === STORAGE_KEYS.ROOMS && currentRoomCode && !isInGame) {
-    renderWaitingRoom(currentRoomCode);
+    await update(roomRef(currentRoomCode), {
+      players: nextPlayers,
+      started: nextStarted
+    });
+
+    renderWaitingRoom({ ...nextRoom, started: nextStarted });
+  } catch (err) {
+    console.error("Failed to toggle ready:", err);
   }
 });
 

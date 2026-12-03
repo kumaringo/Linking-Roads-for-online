@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Canvas Lobby & Game</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f3f4f6;
+      color: #111827;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+
+    .screen {
+      display: none;
+      width: 100%;
+      max-width: 900px;
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      padding: 24px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+    }
+
+    .screen.active {
+      display: block;
+    }
+
+    h1, h2 {
+      margin-top: 0;
+    }
+
+    .field {
+      margin-bottom: 16px;
+    }
+
+    label {
+      display: block;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+
+    input[type="text"] {
+      width: 100%;
+      max-width: 360px;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 15px;
+    }
+
+    .code-input {
+      max-width: 200px !important;
+      font-size: 20px !important;
+      font-weight: 700;
+      letter-spacing: 0.25em;
+      text-align: center;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 12px;
+    }
+
+    button {
+      padding: 10px 18px;
+      border: 1px solid #111827;
+      border-radius: 8px;
+      background: #111827;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button.secondary {
+      background: #ffffff;
+      color: #111827;
+    }
+
+    button.ready-active {
+      background: #15803d;
+      border-color: #15803d;
+      color: #ffffff;
+    }
+
+    button.danger {
+      background: #ffffff;
+      color: #b91c1c;
+      border-color: #dc2626;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .hint {
+      font-size: 13px;
+      color: #4b5563;
+      margin-top: 6px;
+    }
+
+    .error-msg {
+      color: #dc2626;
+      font-size: 14px;
+      font-weight: 600;
+      min-height: 20px;
+      margin-top: 8px;
+    }
+
+    .room-code-box {
+      font-size: 32px;
+      font-weight: 800;
+      letter-spacing: 0.25em;
+      padding: 12px 20px;
+      background: #f8fafc;
+      border: 2px dashed #94a3b8;
+      border-radius: 10px;
+      display: inline-block;
+      margin: 8px 0 16px;
+    }
+
+    .player-list {
+      list-style: none;
+      padding: 0;
+      margin: 12px 0 20px;
+    }
+
+    .player-list li {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 12px;
+      border-bottom: 1px solid #e5e7eb;
+    }
+
+    .ready-badge {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+    }
+
+    .ready-badge.ok {
+      background: #dcfce7;
+      color: #166534;
+    }
+
+    .ready-badge.waiting {
+      background: #f3f4f6;
+      color: #4b5563;
+    }
+
+    #game-canvas {
+      display: block;
+      width: 100%;
+      max-width: 850px;
+      height: auto;
+      border: 2px solid #1f2937;
+      border-radius: 8px;
+      background: #0f172a;
+      margin: 12px auto;
+    }
+
+    .game-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <section id="lobby-screen" class="screen active">
+    <div id="step-login">
+      <h1>ロビー</h1>
+      <div class="field">
+        <label for="player-name-input">プレイヤー名</label>
+        <input id="player-name-input" type="text" placeholder="名前を入力してください" maxlength="20" />
+        <div id="cache-status" class="hint"></div>
+      </div>
+
+      <div class="btn-row">
+        <button id="create-room-btn" type="button">ルーム作成</button>
+        <button id="join-room-btn" class="secondary" type="button">ルーム参加</button>
+      </div>
+      <div id="lobby-error" class="error-msg"></div>
+    </div>
+
+    <div id="step-join-room" style="display: none;">
+      <h2>ルーム参加</h2>
+      <div class="field">
+        <label for="join-code-input">4桁のルーム番号</label>
+        <input
+          id="join-code-input"
+          class="code-input"
+          type="text"
+          inputmode="numeric"
+          pattern="\d{4}"
+          maxlength="4"
+          placeholder="0000"
+        />
+        <div class="hint">参加したい部屋の4桁番号を入力してください。</div>
+      </div>
+      <div class="btn-row">
+        <button id="confirm-join-btn" type="button">入室する</button>
+        <button id="back-to-login-from-join-btn" class="secondary" type="button">戻る</button>
+      </div>
+      <div id="join-error" class="error-msg"></div>
+    </div>
+
+    <div id="step-room-settings" style="display: none;">
+      <h2>ルーム設定</h2>
+      <div class="field">
+        <label>ゲーム人数</label>
+        <div class="btn-row">
+          <label><input type="radio" name="player-count" value="3" checked /> 3人</label>
+          <label><input type="radio" name="player-count" value="4" /> 4人</label>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button id="next-to-waiting-btn" type="button">次へ</button>
+        <button id="back-to-login-from-settings-btn" class="secondary" type="button">戻る</button>
+      </div>
+    </div>
+
+    <div id="step-waiting-room" style="display: none;">
+      <h2>待機部屋</h2>
+      <div>ルームコード（4桁）</div>
+      <div id="waiting-room-code" class="room-code-box">----</div>
+      <div id="waiting-capacity-info" class="hint"></div>
+      <div id="waiting-ready-status" class="hint"></div>
+
+      <h3>参加プレイヤー</h3>
+      <ul id="waiting-player-list" class="player-list"></ul>
+
+      <div class="btn-row">
+        <button id="toggle-ready-btn" type="button">準備OK</button>
+        <button id="exit-waiting-btn" class="danger" type="button">退出</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="game-screen" class="screen">
+    <div class="game-header">
+      <div>
+        <strong id="game-room-label">ルーム: ----</strong>
+        <span id="game-player-label" class="hint"></span>
+      </div>
+      <div class="btn-row" style="margin-top: 0;">
+        <button id="return-lobby-btn" class="secondary" type="button">待機部屋に戻る</button>
+        <button id="exit-game-btn" class="danger" type="button">退出</button>
+      </div>
+    </div>
+
+    <canvas id="game-canvas" width="850" height="480"></canvas>
+  </section>
+
+  <script type="module" src="./lobby.js"></script>
+  <script type="module" src="./game.js"></script>
+</body>
+</html>
