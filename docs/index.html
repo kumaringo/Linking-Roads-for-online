@@ -7,25 +7,34 @@
   <style>
     * {
       box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
     }
 
-    html, body {
-      margin: 0;
-      width: 100%;
-      height: 100dvh;
-      overflow: hidden;
+    html {
       overscroll-behavior: none;
-      touch-action: none;
     }
 
     body {
+      margin: 0;
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: #f3f4f6;
       color: #111827;
       display: flex;
       justify-content: center;
       align-items: center;
+      min-height: 100dvh;
       padding: 16px;
+      overscroll-behavior: none;
+    }
+
+    body.in-game {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      overscroll-behavior: none;
+      touch-action: none;
     }
 
     .screen {
@@ -92,6 +101,9 @@
       font-weight: 600;
       cursor: pointer;
       touch-action: manipulation;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
 
     button.secondary {
@@ -171,6 +183,12 @@
     .ready-badge.waiting {
       background: #f3f4f6;
       color: #4b5563;
+    }
+
+    body.in-game #game-screen {
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
 
     #game-canvas {
@@ -309,11 +327,17 @@
     document.addEventListener(
       "touchmove",
       (e) => {
-        if (e.target && e.target.closest("input, textarea")) return;
-        e.preventDefault();
+        if (!document.body.classList.contains("in-game")) return;
+        if (e.target && e.target.closest("input, textarea, select")) return;
+        if (e.cancelable) e.preventDefault();
       },
       { passive: false }
     );
+    document.addEventListener("selectstart", (e) => {
+      if (!document.body.classList.contains("in-game")) return;
+      if (e.target && e.target.closest("input, textarea, select")) return;
+      e.preventDefault();
+    });
   </script>
 </body>
 </html>
