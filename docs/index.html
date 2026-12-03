@@ -309,11 +309,6 @@
   <script type="module" src="./game.js"></script>
 </body>
 </html>
-```[cite: 3]
 
----
-
-### 切り替えの反映（`lobby.js` に2行だけ足す場合）
-`lobby.js` の画面切り替え部分で、ゲーム画面に入る時に `document.body.classList.add("in-game")`、ロビーや退出に戻る時に `document.body.classList.remove("in-game")` を呼ぶと、ゲーム中だけページスクロールが完全にロックされるよ[cite: 3, 4]。
 
 <FollowUp label="lobby.js側のスクロールロック切り替えコードも出す？" query="lobby.js でゲーム画面の切り替えに合わせて body.in-game を付け外しする部分のコードを見せてください。"/>
