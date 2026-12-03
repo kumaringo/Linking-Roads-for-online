@@ -18,7 +18,7 @@ import {
 
 const INITIAL_HAND_SIZE = 7;
 const BLACK_EDGE_CODE = 4;
-const DRAG_THRESHOLD_PX = 8;
+const DRAG_THRESHOLD_PX = 6;
 
 const canvas = document.getElementById("game-canvas");
 const ctx = canvas.getContext("2d");
@@ -875,10 +875,10 @@ function computeHoverCellFromPointer(pos, pointerType, metrics) {
   const effectiveY = pos.y - liftY;
 
   const inBoard =
-    effectiveX >= metrics.boardRect.x - 14 &&
-    effectiveX <= metrics.boardRect.x + metrics.boardRect.w + 14 &&
-    effectiveY >= metrics.boardRect.y - 14 &&
-    effectiveY <= metrics.boardRect.y + metrics.boardRect.h + 14;
+    effectiveX >= metrics.boardRect.x - 16 &&
+    effectiveX <= metrics.boardRect.x + metrics.boardRect.w + 16 &&
+    effectiveY >= metrics.boardRect.y - 16 &&
+    effectiveY <= metrics.boardRect.y + metrics.boardRect.h + 16;
 
   if (!inBoard) {
     return null;
@@ -902,9 +902,31 @@ function getTwoPointerMetrics() {
   };
 }
 
+function capturePointerSafely(pointerId) {
+  if (typeof canvas.setPointerCapture === "function" && typeof pointerId === "number") {
+    try {
+      canvas.setPointerCapture(pointerId);
+    } catch (_) {
+      // キャプチャできない環境でも続行
+    }
+  }
+}
+
+function releasePointerSafely(pointerId) {
+  if (typeof canvas.releasePointerCapture === "function" && typeof pointerId === "number") {
+    try {
+      if (canvas.hasPointerCapture(pointerId)) {
+        canvas.releasePointerCapture(pointerId);
+      }
+    } catch (_) {
+      // 無視
+    }
+  }
+}
+
 function handlePointerDown(event) {
   if (!sessionState) return;
-  if (event.pointerType === "touch" && event.cancelable) {
+  if (event.cancelable) {
     event.preventDefault();
   }
   const pos = getCanvasPointerPos(event);
@@ -912,6 +934,9 @@ function handlePointerDown(event) {
   activePointers.set(event.pointerId, { x: pos.x, y: pos.y });
 
   if (activePointers.size >= 2) {
+    if (dragState) {
+      releasePointerSafely(dragState.pointerId);
+    }
     dragState = null;
     handPanState = null;
     boardPanState = null;
@@ -932,7 +957,7 @@ function handlePointerDown(event) {
     return;
   }
 
-  const hitPad = pointerType === "touch" ? 4 : 0;
+  const hitPad = pointerType === "touch" ? 6 : 2;
 
   const scrollControls = getHandScrollControlRects(canvas);
   if (hitTestRect(pos.x, pos.y, scrollControls.leftBtn, hitPad)) {
@@ -1066,7 +1091,7 @@ function handlePointerDown(event) {
         pos.y >= cellY - hitPad &&
         pos.y <= cellY + metrics.tileSize + hitPad
       ) {
-        const liftedY = pointerType === "touch" ? pos.y - TOUCH_DRAG_LIFT_Y : pos.y;
+        capturePointerSafely(event.pointerId);
         const hoverCell = computeHoverCellFromPointer(pos, pointerType, metrics) || {
           gx: pendingPlacement.gx,
           gy: pendingPlacement.gy
@@ -1079,7 +1104,7 @@ function handlePointerDown(event) {
           isDragging: true,
           card: { ...pendingPlacement.card, rotation: pendingPlacement.rotation },
           pointerX: pos.x,
-          pointerY: liftedY,
+          pointerY: pos.y,
           hoverCell,
           hoverEval: evaluateConnection(
             hoverCell.gx,
@@ -1095,20 +1120,29 @@ function handlePointerDown(event) {
 
     const hand = getViewerHand();
     const handRects = getHandCardRects(canvas, hand.length, handScrollX);
-    for (let i = 0; i < handRects.length; i++) {
+    for (let i = handRects.length - 1; i >= 0; i--) {
       if (hitTestRect(pos.x, pos.y, handRects[i], hitPad)) {
+        capturePointerSafely(event.pointerId);
         dragState = {
           pointerId: event.pointerId,
           pointerType,
           startX: pos.x,
           startY: pos.y,
-          isDragging: false,
+          isDragging: pointerType === "touch",
           card: { ...hand[i] },
           pointerX: pos.x,
           pointerY: pos.y,
           hoverCell: null,
           hoverEval: null
         };
+        if (dragState.isDragging) {
+          const metricsNow = getCanvasBoardMetrics(canvas, boardPanX, boardPanY, boardScale);
+          const hoverCell = computeHoverCellFromPointer(pos, pointerType, metricsNow);
+          dragState.hoverCell = hoverCell;
+          dragState.hoverEval = hoverCell
+            ? evaluateConnection(hoverCell.gx, hoverCell.gy, dragState.card, dragState.card.rotation || 0)
+            : null;
+        }
         return;
       }
     }
@@ -1131,7 +1165,7 @@ function handlePointerDown(event) {
 }
 
 function handlePointerMove(event) {
-  if (event.pointerType === "touch" && event.cancelable) {
+  if (event.cancelable && (event.pointerType === "touch" || dragState || handPanState || boardPanState)) {
     event.preventDefault();
   }
   const pos = getCanvasPointerPos(event);
@@ -1209,6 +1243,7 @@ function handlePointerMove(event) {
 function handlePointerUp(event) {
   if (event && typeof event.pointerId === "number") {
     activePointers.delete(event.pointerId);
+    releasePointerSafely(event.pointerId);
   }
 
   if (activePointers.size < 2) {
