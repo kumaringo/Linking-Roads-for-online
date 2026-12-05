@@ -300,7 +300,7 @@ function drawActionButton(ctx, rect, label, opts = {}) {
   ctx.restore();
 }
 
-function drawBoardGrid(ctx, metrics) {
+function drawBoardGrid(ctx, metrics, validSpotKeys = new Set()) {
   const { boardRect, tileSize, step, originX, originY } = metrics;
   const minGx = Math.floor((boardRect.x - originX) / step) - 1;
   const maxGx = Math.ceil((boardRect.x + boardRect.w - originX) / step) + 1;
@@ -308,14 +308,24 @@ function drawBoardGrid(ctx, metrics) {
   const maxGy = Math.ceil((boardRect.y + boardRect.h - originY) / step) + 1;
 
   ctx.save();
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
-  ctx.lineWidth = 1;
-
   for (let gx = minGx; gx <= maxGx; gx++) {
     for (let gy = minGy; gy <= maxGy; gy++) {
       const x = originX + gx * step;
       const y = originY + gy * step;
-      ctx.strokeRect(x, y, tileSize, tileSize);
+      const key = `${gx},${gy}`;
+      if (validSpotKeys && validSpotKeys.has(key)) {
+        ctx.fillStyle = "rgba(74, 222, 128, 0.14)";
+        ctx.strokeStyle = "rgba(74, 222, 128, 0.72)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(x + 1, y + 1, tileSize - 2, tileSize - 2, 5);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x, y, tileSize, tileSize);
+      }
     }
   }
   ctx.restore();
@@ -464,12 +474,94 @@ function drawResetCardSelectionPanel(ctx, metrics, resetTargetPlayer, selectedRe
   };
 }
 
-function drawTurnSideButton(ctx, metrics, canAct, hasDrawnThisTurn, pendingPenaltyCount, deckCount, isPending) {
+function drawTurnSideButton(
+  ctx,
+  metrics,
+  canAct,
+  hasDrawnThisTurn,
+  pendingPenaltyCount,
+  deckCount,
+  isPending,
+  selectedHandCard
+) {
   if (!canAct) return {};
 
   const btnW = 140;
-  const btnH = 48;
   const btnX = metrics.boardRect.x + metrics.boardRect.w + 10;
+  const rects = {};
+
+  if (selectedHandCard && !isPending) {
+    const rotW = 67;
+    const rotH = 32;
+    const placeH = 38;
+    const gap = 6;
+    const startY = metrics.boardRect.y + 10;
+
+    rects.rotateLeftSelected = { x: btnX, y: startY, w: rotW, h: rotH };
+    rects.rotateRightSelected = { x: btnX + rotW + gap, y: startY, w: rotW, h: rotH };
+    rects.placeSelected = { x: btnX, y: startY + rotH + gap, w: btnW, h: placeH };
+    rects.unselectCard = { x: btnX, y: startY + rotH + gap + placeH + gap, w: btnW, h: 30 };
+
+    drawActionButton(ctx, rects.rotateLeftSelected, "左回転", {
+      bg: "#1e293b",
+      fg: "#f8fafc",
+      border: "#94a3b8",
+      fontSize: 11
+    });
+    drawActionButton(ctx, rects.rotateRightSelected, "右回転", {
+      bg: "#1e293b",
+      fg: "#f8fafc",
+      border: "#94a3b8",
+      fontSize: 11
+    });
+    drawActionButton(ctx, rects.placeSelected, "配置", {
+      bg: "#059669",
+      fg: "#ffffff",
+      border: "#34d399",
+      fontSize: 12
+    });
+    drawActionButton(ctx, rects.unselectCard, "選択解除", {
+      bg: "#334155",
+      fg: "#e2e8f0",
+      border: "#64748b",
+      fontSize: 11
+    });
+
+    const bottomBtnY = startY + rotH + gap + placeH + gap + 36;
+    if (bottomBtnY + 36 <= metrics.boardRect.y + metrics.boardRect.h) {
+      if (pendingPenaltyCount > 0) {
+        rects.penaltyDraw = { x: btnX, y: bottomBtnY, w: btnW, h: 36 };
+        drawActionButton(ctx, rects.penaltyDraw, `ペナルティ(${pendingPenaltyCount})`, {
+          disabled: deckCount <= 0,
+          bg: deckCount > 0 ? "#be123c" : "#334155",
+          fg: "#ffffff",
+          border: "#fb7185",
+          fontSize: 11
+        });
+      } else if (!hasDrawnThisTurn) {
+        rects.drawCard = { x: btnX, y: bottomBtnY, w: btnW, h: 36 };
+        drawActionButton(ctx, rects.drawCard, `ドロー (${deckCount})`, {
+          disabled: deckCount <= 0,
+          bg: deckCount > 0 ? "#0284c7" : "#334155",
+          fg: "#ffffff",
+          border: "#38bdf8",
+          fontSize: 11
+        });
+      } else {
+        rects.passTurn = { x: btnX, y: bottomBtnY, w: btnW, h: 36 };
+        drawActionButton(ctx, rects.passTurn, "パス", {
+          bg: "#d97706",
+          fg: "#ffffff",
+          border: "#fbbf24",
+          fontSize: 11
+        });
+      }
+    }
+
+    return rects;
+  }
+
+  const btnH = 48;
   const btnY = Math.floor(metrics.boardRect.y + (metrics.boardRect.h - btnH) / 2);
   const rect = { x: btnX, y: btnY, w: btnW, h: btnH };
 
@@ -597,7 +689,7 @@ function drawMyHandCenterBottom(
   handScrollX,
   dragCardUid,
   pendingCardUid,
-  selectedResetCardUid
+  selectedCardUid
 ) {
   const viewport = getHandViewportRect(canvas);
   const scrollControls = getHandScrollControlRects(canvas);
@@ -607,7 +699,7 @@ function drawMyHandCenterBottom(
   ctx.font = "bold 12px system-ui, sans-serif";
   ctx.textAlign = "center";
   const turnText = canAct
-    ? `${playerName}（あなたの番・手札 ${myHand.length}枚 / ドラッグで配置・横スクロール可）`
+    ? `${playerName}（あなたの番・手札 ${myHand.length}枚 / タップまたはドラッグ）`
     : `${playerName}（手札 ${myHand.length}枚 / 現在の手番: ${activePlayerName}）`;
   ctx.fillText(turnText, canvasWidth / 2, viewport.y - 8);
 
@@ -642,7 +734,7 @@ function drawMyHandCenterBottom(
     const isHiddenInHand = card.uid === dragCardUid || card.uid === pendingCardUid;
     drawCardFace(ctx, card, r.x, r.y, r.w, card.rotation || 0, isHiddenInHand ? 0.3 : 1);
 
-    if (selectedResetCardUid && card.uid === selectedResetCardUid) {
+    if (selectedCardUid && card.uid === selectedCardUid) {
       ctx.strokeStyle = "#facc15";
       ctx.lineWidth = 3;
       ctx.strokeRect(r.x - 2, r.y - 2, r.w + 4, r.h + 4);
@@ -667,6 +759,8 @@ export function drawGameFrame(ctx, canvas, state, _timestamp = 0) {
     resetPhase = "none",
     resetTargetPlayer = null,
     selectedResetCardUid = null,
+    selectedHandCard = null,
+    validSpotKeys = new Set(),
     rankings = [],
     isGameFinished = false,
     finishReason = "",
@@ -721,7 +815,7 @@ export function drawGameFrame(ctx, canvas, state, _timestamp = 0) {
   ctx.roundRect(boardRect.x + 1, boardRect.y + 1, boardRect.w - 2, boardRect.h - 2, 9);
   ctx.clip();
 
-  drawBoardGrid(ctx, metrics);
+  drawBoardGrid(ctx, metrics, validSpotKeys);
 
   if (dragState && dragState.hoverCell) {
     const hx = originX + dragState.hoverCell.gx * step;
@@ -790,7 +884,8 @@ export function drawGameFrame(ctx, canvas, state, _timestamp = 0) {
           hasDrawnThisTurn,
           pendingPenaltyCount,
           deckCount,
-          Boolean(pendingPlacement)
+          Boolean(pendingPlacement),
+          selectedHandCard
         )
       };
     }
@@ -807,7 +902,7 @@ export function drawGameFrame(ctx, canvas, state, _timestamp = 0) {
     handScrollX,
     dragState && dragState.isDragging ? dragState.card.uid : null,
     pendingPlacement ? pendingPlacement.card.uid : null,
-    selectedResetCardUid
+    selectedHandCard ? selectedHandCard.uid : null
   );
 
   if (dragState && dragState.isDragging) {

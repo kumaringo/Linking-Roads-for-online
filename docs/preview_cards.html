@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Linking Roads - Card Preview (68 Cards)</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      margin: 24px;
+      background: #fff;
+      color: #222;
+    }
+    #summary {
+      margin-bottom: 16px;
+      font-weight: bold;
+    }
+    #cards-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Linking Roads カード一覧プレビュー</h1>
+  <div id="summary"></div>
+  <div id="cards-grid"></div>
+
+  <script type="module">
+    import { CARD_CODES, renderAllCards } from "./card.js";
+
+    const summaryEl = document.getElementById("summary");
+    const gridEl = document.getElementById("cards-grid");
+
+    summaryEl.textContent = `総枚数: ${CARD_CODES.length} 枚`;
+    renderAllCards(gridEl, CARD_CODES, 104);
+  </script>
+</body>
+</html>
