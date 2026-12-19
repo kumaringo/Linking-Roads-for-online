@@ -317,4 +317,8 @@ els.toggleReadyBtn.addEventListener("click", async () => {
 subscribeAuthState(async (user) => {
   currentUser = user || null;
   if (!currentUser) { updateAuthUi(null); if (currentRoomCode) await leaveCurrentRoom(); return; }
-  try { const syncedName = await loadOrSyncUserProfile(currentUser); updateAuthUi(currentUser
+  try { const syncedName = await loadOrSyncUserProfile(currentUser); updateAuthUi(currentUser, syncedName); }
+  catch (err) { console.error(err); updateAuthUi(currentUser); }
+});
+
+showLobbyStep("login");
