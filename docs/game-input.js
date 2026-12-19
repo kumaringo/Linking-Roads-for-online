@@ -67,8 +67,13 @@ export function createGameInputController(els, store) {
     if (dragState.isDragging) {
       const liftY = dragState.pointerType === "touch" ? TOUCH_DRAG_LIFT_Y : 0;
       const gInfo = gesture.getBoardGridCoordsFromClient(event.clientX, event.clientY - liftY);
-      dragState.hoverCell = gInfo.inside ? { gx: gInfo.gx, gy: gInfo.gy } : null;
-      dragState.hoverEval = gInfo.inside ? store.evaluateDragCell(gInfo.gx, gInfo.gy, dragState.card) : null;
+      if (gInfo.inside && !store.hasBoardCardAt(cellKey(gInfo.gx, gInfo.gy))) {
+        dragState.hoverCell = { gx: gInfo.gx, gy: gInfo.gy };
+        dragState.hoverEval = store.evaluateDragCell(gInfo.gx, gInfo.gy, dragState.card);
+      } else {
+        dragState.hoverCell = null;
+        dragState.hoverEval = null;
+      }
       updateFloatingDragVisual(dragState);
       store.requestRender();
     }
@@ -80,9 +85,15 @@ export function createGameInputController(els, store) {
     if (!dragState || event.pointerId !== dragState.pointerId) return;
     store.setDragState(null);
     els.floatingDragCardEl.style.display = "none";
-    if (!dragState.isDragging) store.toggleSelectHandCard(dragState.card);
-    else if (dragState.hoverCell) store.createPendingFromDrop(dragState.card, dragState.hoverCell.gx, dragState.hoverCell.gy);
-    else store.requestRender();
+
+    if (dragState.isDragging && dragState.hoverCell) {
+      const key = cellKey(dragState.hoverCell.gx, dragState.hoverCell.gy);
+      if (!store.hasBoardCardAt(key)) {
+        store.createPendingFromDrop(dragState.card, dragState.hoverCell.gx, dragState.hoverCell.gy);
+        return;
+      }
+    }
+    store.requestRender();
   }
 
   els.boardViewportEl.addEventListener("pointerdown", handleBoardPointerDown, { passive: false });

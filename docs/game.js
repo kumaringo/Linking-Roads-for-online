@@ -119,6 +119,7 @@ const actions = createGameActions({
     resetTimerId = setTimeout(() => {
       resetTimerId = null; if (!sessionState || isGameFinished) return;
       boardCells = {}; boardPanX = 0; boardPanY = 0; boardScale = 1; lastPlacedCell = null; hasDrawnThisTurn = false; pendingPenaltyCount = 0;
+      pendingPlacement = null; selectedHandCard = null; dragState = null;
       resetPhase = "selecting_card"; selectedResetCardUid = null; boardResetNotice = `${targetName} の番: 手札から1枚選択して「決定」を押してください`;
       syncController.persist(getSyncSnapshot()); requestRender();
     }, 2000);
@@ -131,7 +132,7 @@ function handleDisconnectedPlayersCheck() {
   if (activePlaying.length <= 1) {
     rankings = buildRankings(finishedOrder.filter((p) => !isDisconnected(p)), activePlaying);
     isGameFinished = true; finishReason = "順位が確定しました（退出者は最下位・勝ち抜け者は順位維持）。";
-    clearResetTimer(); resetPhase = "none"; pendingPlacement = null; selectedHandCard = null;
+    clearResetTimer(); resetPhase = "none"; pendingPlacement = null; selectedHandCard = null; dragState = null;
     syncController.persist(getSyncSnapshot()); requestRender(); return;
   }
   const currentActive = getActivePlayerName();
@@ -158,6 +159,11 @@ function applySnapshot(raw) {
   finishReason = raw.finishReason || ""; resetPhase = raw.resetPhase || "none"; resetTargetPlayer = raw.resetTargetPlayer || null;
   selectedResetCardUid = raw.selectedResetCardUid || null;
   disconnectedPlayers = raw.disconnectedPlayers && typeof raw.disconnectedPlayers === "object" ? { ...raw.disconnectedPlayers } : {};
+  if (isGameFinished || resetPhase === "selecting_card") {
+    pendingPlacement = null;
+    selectedHandCard = null;
+    dragState = null;
+  }
   releaseDisconnectIfFinished(); handleDisconnectedPlayersCheck(); requestRender();
 }
 
@@ -169,6 +175,11 @@ const inputController = createGameInputController(els, {
   canPlaceSelectedOnBoard: () => Boolean(selectedHandCard && isMyTurn() && !pendingPlacement && resetPhase === "none"),
   hasBoardCardAt: (k) => Boolean(boardCells[k]),
   placeSelectedCardAt: (gx, gy) => {
+    if (!selectedHandCard || boardCells[cellKey(gx, gy)]) {
+      pendingPlacement = null;
+      requestRender();
+      return;
+    }
     const rot = selectedHandCard.rotation || 0, evalResult = evaluateConnection(gx, gy, selectedHandCard, rot);
     pendingPlacement = { card: { ...selectedHandCard, rotation: rot }, gx, gy, rotation: rot, isValidConnection: evalResult.isValid, reason: evalResult.reason };
     selectedHandCard = null; requestRender();
@@ -182,8 +193,17 @@ const inputController = createGameInputController(els, {
   getEffectiveCardRotation: (card) => (selectedHandCard?.uid === card.uid ? selectedHandCard.rotation || 0 : card.rotation || 0),
   getDragState: () => dragState, setDragState: (d) => { dragState = d; }, clearSelectedHandCard: () => { selectedHandCard = null; },
   evaluateDragCell: (gx, gy, card) => evaluateConnection(gx, gy, card, card.rotation || 0),
-  toggleSelectHandCard: (card) => { selectedHandCard = selectedHandCard?.uid === card.uid ? null : { ...card, rotation: card.rotation || 0 }; requestRender(); },
-  createPendingFromDrop: (card, gx, gy) => { const rot = card.rotation || 0, evalResult = evaluateConnection(gx, gy, card, rot); pendingPlacement = { card, gx, gy, rotation: rot, isValidConnection: evalResult.isValid, reason: evalResult.reason }; requestRender(); },
+  toggleSelectHandCard: () => { requestRender(); },
+  createPendingFromDrop: (card, gx, gy) => {
+    if (boardCells[cellKey(gx, gy)]) {
+      pendingPlacement = null;
+      requestRender();
+      return;
+    }
+    const rot = card.rotation || 0, evalResult = evaluateConnection(gx, gy, card, rot);
+    pendingPlacement = { card, gx, gy, rotation: rot, isValidConnection: evalResult.isValid, reason: evalResult.reason };
+    requestRender();
+  },
   requestRender
 });
 
@@ -205,7 +225,7 @@ const viewCallbacks = {
   onPlaceSelected: () => {
     if (!selectedHandCard || !isMyTurn()) return;
     const rot = selectedHandCard.rotation || 0, best = findBestPlacementForSelectedCard(boardCells, selectedHandCard, rot, pendingPenaltyCount, getViewerHand().length);
-    if (!best) return;
+    if (!best || boardCells[cellKey(best.gx, best.gy)]) return;
     pendingPlacement = { card: { ...selectedHandCard, rotation: rot }, gx: best.gx, gy: best.gy, rotation: rot, isValidConnection: best.evalResult.isValid, reason: best.evalResult.reason };
     selectedHandCard = null; requestRender();
   },
@@ -246,8 +266,16 @@ const viewCallbacks = {
     if (hand.length === 1 && hasBlackEdge(chosen)) { boardResetNotice = "スペシャルを含むカードではあがれません。別のカードを選択してください。"; syncController.persist(getSyncSnapshot()); requestRender(); return; }
     handsByPlayer = { ...handsByPlayer, [viewer]: hand.filter((c) => c.uid !== chosen.uid) };
     boardCells = { [cellKey(0, 0)]: { gx: 0, gy: 0, card: { ...chosen, rotation: 0 } } };
-    lastPlacedCell = { gx: 0, gy: 0 }; consecutivePassCount = 0; firstPassPlayerName = null; resetPhase = "none"; resetTargetPlayer = null; selectedResetCardUid = null; selectedHandCard = null; boardResetNotice = "";
-    if (handsByPlayer[viewer].length === 0) { actions.finishIfSoloRemaining(viewer); return; }
+    lastPlacedCell = { gx: 0, gy: 0 }; consecutivePassCount = 0; firstPassPlayerName = null; resetPhase = "none"; resetTargetPlayer = null; selectedResetCardUid = null; selectedHandCard = null; pendingPlacement = null; boardResetNotice = "";
+    if (handsByPlayer[viewer].length === 0) {
+      const nextOrder = finishedOrder.includes(viewer) ? [...finishedOrder] : [...finishedOrder, viewer];
+      setGameState({ finishedOrder: nextOrder });
+      actions.finishIfSoloRemaining(viewer, nextOrder);
+      syncController.persist(getSyncSnapshot());
+      requestRender();
+      if (!isGameFinished) advanceTurn(0);
+      return;
+    }
     advanceTurn(chosen.num > 0 ? pendingPenaltyCount + chosen.num : 0);
   },
   onClearResetCard: () => { selectedResetCardUid = null; syncController.persist(getSyncSnapshot()); requestRender(); }

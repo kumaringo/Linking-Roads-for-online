@@ -30,10 +30,19 @@ export function createGameActions(ctx) {
         finishedOrder,
         rankings: ctx.buildRankings(finishedOrder, alive),
         isGameFinished: true,
-        finishReason: "順位が確定しました（勝ち抜け者は順位維持・退出者は最下位）。"
+        finishReason: "順位が確定しました（勝ち抜け者は順位維持・退出者は最下位）。",
+        resetPhase: "none",
+        pendingPlacement: null,
+        selectedHandCard: null
       });
     } else {
-      ctx.setState({ finishedOrder, rankings: ctx.buildRankings(finishedOrder, []) });
+      ctx.setState({
+        finishedOrder,
+        rankings: ctx.buildRankings(finishedOrder, []),
+        resetPhase: "none",
+        pendingPlacement: null,
+        selectedHandCard: null
+      });
     }
   }
 
@@ -71,6 +80,8 @@ export function createGameActions(ctx) {
         firstPassPlayerName: null,
         hasDrawnThisTurn: false,
         pendingPenaltyCount: 0,
+        pendingPlacement: null,
+        selectedHandCard: null,
         boardResetNotice: `パスが1周したため盤面をリセットしました。${players[currentTurnIndex]} から置いてください。`
       });
       if (drewLast) finalizeOnDeckEmpty("最後の山札が引かれたため、手札が少ない順に順位を決定しました。");
@@ -115,7 +126,6 @@ export function createGameActions(ctx) {
 
     const isClosedBoard = !hasAnyPhysicalConnectionSpot(boardCells, nextDeck, handsByPlayer);
 
-    // 勝ち抜けた（手札0枚）ときの処理
     if (nextHand.length === 0) {
       if (isClosedBoard) {
         if (nextDeck.length === 0) {
@@ -131,6 +141,8 @@ export function createGameActions(ctx) {
           sharedDeck: nextDeck,
           handsByPlayer,
           finishedOrder: filteredOrder,
+          pendingPlacement: null,
+          selectedHandCard: null,
           boardResetNotice: `${viewer} は勝ち抜け時に盤面が閉じ切ったため、山札から1枚引きました。`
         });
         if (drewLast) {
@@ -145,6 +157,9 @@ export function createGameActions(ctx) {
       const finishedOrder = s.finishedOrder.includes(viewer) ? [...s.finishedOrder] : [...s.finishedOrder, viewer];
       ctx.setState({
         finishedOrder,
+        resetPhase: "none",
+        pendingPlacement: null,
+        selectedHandCard: null,
         boardResetNotice: `${viewer} が ${finishedOrder.length}位で勝ち抜けました！`
       });
       finishIfSoloRemaining(viewer, finishedOrder);
@@ -162,6 +177,8 @@ export function createGameActions(ctx) {
         resetPhase: "waiting_2s",
         resetTargetPlayer: viewer,
         selectedResetCardUid: null,
+        pendingPlacement: null,
+        selectedHandCard: null,
         boardResetNotice: "繋がる場所がなくなりました。2秒後にカード選択へ進みます..."
       });
       ctx.syncAndRender();
