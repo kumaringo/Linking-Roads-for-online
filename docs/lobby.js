@@ -537,4 +537,3 @@ els.exitWaitingBtn.addEventListener("click", () => {
 });
 
 initLoginScreen();
-```[cite: 18]
