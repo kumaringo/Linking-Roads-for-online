@@ -175,8 +175,18 @@ export function renderBoardView(els, state, callbacks) {
   els.boardWorldEl.style.transform = `translate(${boardPanX}px, ${boardPanY}px)`;
   els.boardWorldEl.innerHTML = "";
 
-  for (let gx = -6; gx <= 6; gx++) {
-    for (let gy = -6; gy <= 6; gy++) {
+  // ビューポートの表示範囲に合わせて無限にグリッドを描画する計算
+  const vpRect = els.boardViewportEl.getBoundingClientRect();
+  const halfW = vpRect.width > 0 ? vpRect.width / 2 : 450;
+  const halfH = vpRect.height > 0 ? vpRect.height / 2 : 300;
+
+  const minGx = Math.floor((-halfW - boardPanX) / step) - 1;
+  const maxGx = Math.ceil((halfW - boardPanX) / step) + 1;
+  const minGy = Math.floor((-halfH - boardPanY) / step) - 1;
+  const maxGy = Math.ceil((halfH - boardPanY) / step) + 1;
+
+  for (let gx = minGx; gx <= maxGx; gx++) {
+    for (let gy = minGy; gy <= maxGy; gy++) {
       const key = `${gx},${gy}`;
       const cellEl = document.createElement("div");
       cellEl.className = "board-cell";
@@ -223,7 +233,6 @@ export function renderBoardView(els, state, callbacks) {
 
   // 画面外配置インジケーター
   if (lastPlacedCell) {
-    const vpRect = els.boardViewportEl.getBoundingClientRect();
     const cardLeft = vpRect.width / 2 + boardPanX + lastPlacedCell.gx * step - tileSize / 2;
     const cardTop = vpRect.height / 2 + boardPanY + lastPlacedCell.gy * step - tileSize / 2;
     const outLeft = cardLeft + tileSize < 0;
