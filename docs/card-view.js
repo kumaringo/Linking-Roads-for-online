@@ -32,30 +32,10 @@ export function createCardSvgElement(card, rotationOverride = null) {
   const center = 50;
   const hubRadius = 15;
   const edgeConfigs = [
-    {
-      code: top,
-      line: { x1: center, y1: 14, x2: center, y2: center - hubRadius },
-      rect: { x: center - 12, y: 2, width: 24, height: 12 },
-      text: { x: center, y: 11 }
-    },
-    {
-      code: right,
-      line: { x1: center + hubRadius, y1: center, x2: 86, y2: center },
-      rect: { x: 86, y: center - 12, width: 12, height: 24 },
-      text: { x: 92, y: center + 4 }
-    },
-    {
-      code: bottom,
-      line: { x1: center, y1: center + hubRadius, x2: center, y2: 86 },
-      rect: { x: center - 12, y: 86, width: 24, height: 12 },
-      text: { x: center, y: 95 }
-    },
-    {
-      code: left,
-      line: { x1: 14, y1: center, x2: center - hubRadius, y2: center },
-      rect: { x: 2, y: center - 12, width: 12, height: 24 },
-      text: { x: 8, y: center + 4 }
-    }
+    { code: top, line: { x1: center, y1: 14, x2: center, y2: center - hubRadius }, rect: { x: center - 12, y: 2, width: 24, height: 12 }, text: { x: center, y: 11 } },
+    { code: right, line: { x1: center + hubRadius, y1: center, x2: 86, y2: center }, rect: { x: 86, y: center - 12, width: 12, height: 24 }, text: { x: 92, y: center + 4 } },
+    { code: bottom, line: { x1: center, y1: center + hubRadius, x2: center, y2: 86 }, rect: { x: center - 12, y: 86, width: 24, height: 12 }, text: { x: center, y: 95 } },
+    { code: left, line: { x1: 14, y1: center, x2: center - hubRadius, y2: center }, rect: { x: 2, y: center - 12, width: 12, height: 24 }, text: { x: 8, y: center + 4 } }
   ];
 
   for (const cfg of edgeConfigs) {
@@ -119,21 +99,69 @@ export function createCardSvgElement(card, rotationOverride = null) {
   return svg;
 }
 
-export function renderOtherPlayersView(containerEl, { viewerName, maxPlayers, players, handsByPlayer, finishedOrder }) {
+export function renderOtherPlayersView(containerEl, state, callbacks = {}) {
+  const {
+    viewerName,
+    maxPlayers,
+    players,
+    handsByPlayer,
+    finishedOrder,
+    disconnectedPlayers = {},
+    canInspectHands = false,
+    inspectedPlayerName = ""
+  } = state;
+
   const others = players.filter((name) => name !== viewerName).slice(0, Math.max(0, maxPlayers - 1));
   containerEl.innerHTML = "";
 
   others.forEach((name) => {
     const count = (handsByPlayer[name] || []).length;
     const rankIdx = finishedOrder.indexOf(name);
-    const rankText = rankIdx >= 0 ? ` [${rankIdx + 1}位]` : "";
+    const isFinished = rankIdx >= 0;
+    const isDisc = Boolean(disconnectedPlayers[name]);
 
     const cardEl = document.createElement("div");
     cardEl.className = "other-player-card";
+    if (inspectedPlayerName === name) {
+      cardEl.style.outline = "2px solid #38bdf8";
+    }
+    if (canInspectHands) {
+      cardEl.style.cursor = "pointer";
+      cardEl.addEventListener("click", () => callbacks.onInspectPlayer?.(name));
+    }
 
     const titleEl = document.createElement("div");
     titleEl.className = "other-player-title";
-    titleEl.textContent = `${name}${rankText}（${count}枚）`;
+    titleEl.style.display = "flex";
+    titleEl.style.alignItems = "center";
+    titleEl.style.gap = "6px";
+    titleEl.style.flexWrap = "wrap";
+
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = `${name}（${count}枚）`;
+    titleEl.appendChild(nameSpan);
+
+    if (isFinished) {
+      const badge = document.createElement("span");
+      badge.textContent = `${rankIdx + 1}位 勝ち抜け`;
+      badge.style.fontSize = "11px";
+      badge.style.padding = "1px 6px";
+      badge.style.borderRadius = "999px";
+      badge.style.background = "#166534";
+      badge.style.color = "#dcfce7";
+      badge.style.border = "1px solid #4ade80";
+      titleEl.appendChild(badge);
+    } else if (isDisc) {
+      const badge = document.createElement("span");
+      badge.textContent = "退出（最下位）";
+      badge.style.fontSize = "11px";
+      badge.style.padding = "1px 6px";
+      badge.style.borderRadius = "999px";
+      badge.style.background = "#7f1d1d";
+      badge.style.color = "#fecaca";
+      titleEl.appendChild(badge);
+    }
+
     cardEl.appendChild(titleEl);
 
     const backsEl = document.createElement("div");
@@ -153,6 +181,48 @@ export function renderOtherPlayersView(containerEl, { viewerName, maxPlayers, pl
     cardEl.appendChild(backsEl);
     containerEl.appendChild(cardEl);
   });
+}
+
+export function renderSpectatorHandPanel(panelEl, { isSpectating, inspectedPlayerName, handsByPlayer }, callbacks = {}) {
+  if (!panelEl) return;
+  if (!isSpectating || !inspectedPlayerName) {
+    panelEl.style.display = "none";
+    panelEl.innerHTML = "";
+    return;
+  }
+
+  const hand = handsByPlayer[inspectedPlayerName] || [];
+  panelEl.style.display = "flex";
+  panelEl.style.alignItems = "center";
+  panelEl.style.gap = "8px";
+  panelEl.style.padding = "6px 10px";
+  panelEl.style.background = "#0f172a";
+  panelEl.style.border = "1px solid #38bdf8";
+  panelEl.style.borderRadius = "8px";
+  panelEl.style.overflowX = "auto";
+  panelEl.innerHTML = "";
+
+  const label = document.createElement("strong");
+  label.textContent = `観戦中: ${inspectedPlayerName} の手札（${hand.length}枚）`;
+  label.style.whiteSpace = "nowrap";
+  panelEl.appendChild(label);
+
+  hand.forEach((card) => {
+    const tile = document.createElement("div");
+    tile.className = "game-card-tile";
+    tile.style.width = "48px";
+    tile.style.height = "48px";
+    tile.style.flex = "0 0 auto";
+    tile.appendChild(createCardSvgElement(card, card.rotation || 0));
+    panelEl.appendChild(tile);
+  });
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.textContent = "閉じる";
+  closeBtn.style.marginLeft = "auto";
+  closeBtn.addEventListener("click", () => callbacks.onCloseInspect?.());
+  panelEl.appendChild(closeBtn);
 }
 
 export function renderBoardView(els, state, callbacks) {
@@ -196,21 +266,13 @@ export function renderBoardView(els, state, callbacks) {
       cellEl.style.left = `${gx * step - tileSize / 2}px`;
       cellEl.style.top = `${gy * step - tileSize / 2}px`;
 
-      if (validSpotKeys.has(key)) {
-        cellEl.classList.add("valid-spot");
-      }
-      if (
-        dragState &&
-        dragState.isDragging &&
-        dragState.hoverCell &&
-        dragState.hoverCell.gx === gx &&
-        dragState.hoverCell.gy === gy
-      ) {
-        cellEl.classList.add(dragState.hoverEval && dragState.hoverEval.isValid ? "drag-hover-ok" : "drag-hover-ng");
+      if (validSpotKeys.has(key)) cellEl.classList.add("valid-spot");
+      if (dragState?.isDragging && dragState.hoverCell?.gx === gx && dragState.hoverCell?.gy === gy) {
+        cellEl.classList.add(dragState.hoverEval?.isValid ? "drag-hover-ok" : "drag-hover-ng");
       }
 
       const placedEntry = boardCells[key];
-      if (placedEntry && placedEntry.card) {
+      if (placedEntry?.card) {
         const placedTile = document.createElement("div");
         placedTile.className = "game-card-tile";
         placedTile.style.width = "100%";
@@ -232,7 +294,6 @@ export function renderBoardView(els, state, callbacks) {
     }
   }
 
-  // 画面外配置インジケーター
   if (lastPlacedCell) {
     const cardLeft = vpRect.width / 2 + boardPanX + lastPlacedCell.gx * step - tileSize / 2;
     const cardTop = vpRect.height / 2 + boardPanY + lastPlacedCell.gy * step - tileSize / 2;
@@ -243,16 +304,8 @@ export function renderBoardView(els, state, callbacks) {
 
     if (outLeft || outRight || outTop || outBottom) {
       els.offscreenIndicatorEl.style.display = "block";
-      els.offscreenIndicatorEl.style.left = outLeft
-        ? "6px"
-        : outRight
-          ? `${vpRect.width - 16}px`
-          : `${Math.max(10, Math.min(vpRect.width - 16, cardLeft + tileSize / 2))}px`;
-      els.offscreenIndicatorEl.style.top = outTop
-        ? "6px"
-        : outBottom
-          ? `${vpRect.height - 16}px`
-          : `${Math.max(10, Math.min(vpRect.height - 16, cardTop + tileSize / 2))}px`;
+      els.offscreenIndicatorEl.style.left = outLeft ? "6px" : outRight ? `${vpRect.width - 16}px` : `${Math.max(10, Math.min(vpRect.width - 16, cardLeft + tileSize / 2))}px`;
+      els.offscreenIndicatorEl.style.top = outTop ? "6px" : outBottom ? `${vpRect.height - 16}px` : `${Math.max(10, Math.min(vpRect.height - 16, cardTop + tileSize / 2))}px`;
     } else {
       els.offscreenIndicatorEl.style.display = "none";
     }
@@ -260,7 +313,6 @@ export function renderBoardView(els, state, callbacks) {
     els.offscreenIndicatorEl.style.display = "none";
   }
 
-  // 仮置きポップオーバー
   if (pendingPlacement && !isGameFinished) {
     els.pendingPopoverEl.style.display = "flex";
     els.pendingPopoverEl.innerHTML = "";
@@ -291,9 +343,7 @@ export function renderBoardView(els, state, callbacks) {
       btn.disabled = b.disabled;
       btn.style.background = b.bg;
       btn.style.borderColor = b.border;
-      if (b.label === "スペシャルを含むカードではあがれません") {
-        btn.style.gridColumn = "1 / -1";
-      }
+      if (b.label === "スペシャルを含むカードではあがれません") btn.style.gridColumn = "1 / -1";
       btn.addEventListener("click", b.onClick);
       grid.appendChild(btn);
     });
@@ -311,7 +361,6 @@ export function renderBoardView(els, state, callbacks) {
     els.pendingPopoverEl.innerHTML = "";
   }
 
-  // 順位オーバーレイ
   if (isGameFinished) {
     els.rankingOverlayEl.style.display = "flex";
     els.rankingOverlayEl.innerHTML = "";
@@ -345,6 +394,8 @@ export function renderSideAndHandView(els, state, callbacks) {
     viewerName,
     activePlayerName,
     canAct,
+    isFinishedViewer,
+    spectateChoiceMade,
     myHand,
     resetPhase,
     resetTargetPlayer,
@@ -358,9 +409,32 @@ export function renderSideAndHandView(els, state, callbacks) {
     isGameFinished
   } = state;
 
-  // 右側アクションパネル
   els.sideActionPanelEl.innerHTML = "";
-  if (!isGameFinished) {
+
+  // 勝ち抜け済みプレイヤー向けの二択（観戦を続ける / ロビーへ戻る）
+  if (isFinishedViewer && !isGameFinished && !spectateChoiceMade) {
+    const hint = document.createElement("div");
+    hint.className = "side-sub-hint";
+    hint.style.color = "#86efac";
+    hint.textContent = "勝ち抜け完了！次はどうしますか？";
+    els.sideActionPanelEl.appendChild(hint);
+
+    const watchBtn = document.createElement("button");
+    watchBtn.type = "button";
+    watchBtn.textContent = "観戦を続ける";
+    watchBtn.style.background = "#0284c7";
+    watchBtn.style.borderColor = "#38bdf8";
+    watchBtn.addEventListener("click", callbacks.onChooseSpectate);
+    els.sideActionPanelEl.appendChild(watchBtn);
+
+    const leaveBtn = document.createElement("button");
+    leaveBtn.type = "button";
+    leaveBtn.textContent = "ロビーへ戻る";
+    leaveBtn.style.background = "#334155";
+    leaveBtn.style.borderColor = "#94a3b8";
+    leaveBtn.addEventListener("click", callbacks.onLeaveAsWinner);
+    els.sideActionPanelEl.appendChild(leaveBtn);
+  } else if (!isGameFinished) {
     if (resetPhase === "selecting_card") {
       const isTarget = !resetTargetPlayer || viewerName === resetTargetPlayer;
       const hint = document.createElement("div");
@@ -374,24 +448,19 @@ export function renderSideAndHandView(els, state, callbacks) {
         confirmBtn.type = "button";
         confirmBtn.textContent = "決定（自動配置）";
         confirmBtn.disabled = !selectedResetCardUid;
-        confirmBtn.style.background = selectedResetCardUid ? "#15803d" : "#334155";
-        confirmBtn.style.borderColor = selectedResetCardUid ? "#4ade80" : "#475569";
         confirmBtn.addEventListener("click", callbacks.onConfirmResetCard);
 
         const clearBtn = document.createElement("button");
         clearBtn.type = "button";
         clearBtn.textContent = "選択解除";
         clearBtn.disabled = !selectedResetCardUid;
-        clearBtn.style.background = "#1e293b";
-        clearBtn.style.borderColor = "#64748b";
         clearBtn.addEventListener("click", callbacks.onClearResetCard);
 
         els.sideActionPanelEl.appendChild(confirmBtn);
         els.sideActionPanelEl.appendChild(clearBtn);
       }
     } else if (canAct) {
-      const isBlackFinishOnPending =
-        pendingPlacement && myHand.length === 1 && hasBlackEdge(pendingPlacement.card);
+      const isBlackFinishOnPending = pendingPlacement && myHand.length === 1 && hasBlackEdge(pendingPlacement.card);
 
       if (selectedHandCard && !pendingPlacement) {
         const rotRow = document.createElement("div");
@@ -400,15 +469,11 @@ export function renderSideAndHandView(els, state, callbacks) {
         const leftBtn = document.createElement("button");
         leftBtn.type = "button";
         leftBtn.textContent = "左回転";
-        leftBtn.style.background = "#1e293b";
-        leftBtn.style.borderColor = "#94a3b8";
         leftBtn.addEventListener("click", () => callbacks.onRotateSelected(-1));
 
         const rightBtn = document.createElement("button");
         rightBtn.type = "button";
         rightBtn.textContent = "右回転";
-        rightBtn.style.background = "#1e293b";
-        rightBtn.style.borderColor = "#94a3b8";
         rightBtn.addEventListener("click", () => callbacks.onRotateSelected(1));
 
         rotRow.appendChild(leftBtn);
@@ -418,16 +483,12 @@ export function renderSideAndHandView(els, state, callbacks) {
         const placeBtn = document.createElement("button");
         placeBtn.type = "button";
         placeBtn.textContent = "配置";
-        placeBtn.style.background = "#059669";
-        placeBtn.style.borderColor = "#34d399";
         placeBtn.addEventListener("click", callbacks.onPlaceSelected);
         els.sideActionPanelEl.appendChild(placeBtn);
 
         const unselectBtn = document.createElement("button");
         unselectBtn.type = "button";
         unselectBtn.textContent = "選択解除";
-        unselectBtn.style.background = "#334155";
-        unselectBtn.style.borderColor = "#64748b";
         unselectBtn.addEventListener("click", callbacks.onUnselectCard);
         els.sideActionPanelEl.appendChild(unselectBtn);
       }
@@ -437,70 +498,39 @@ export function renderSideAndHandView(els, state, callbacks) {
       if (pendingPenaltyCount > 0) {
         mainBtn.textContent = `ペナルティドロー (${pendingPenaltyCount})`;
         mainBtn.disabled = deckCount <= 0 || Boolean(pendingPlacement);
-        mainBtn.style.background = deckCount > 0 && !pendingPlacement ? "#be123c" : "#334155";
-        mainBtn.style.borderColor = deckCount > 0 && !pendingPlacement ? "#fb7185" : "#475569";
         mainBtn.addEventListener("click", callbacks.onPenaltyDraw);
         els.sideActionPanelEl.appendChild(mainBtn);
-
-        const pHint = document.createElement("div");
-        pHint.className = "side-sub-hint";
-        pHint.textContent = "数字カードを出すか受取る";
-        els.sideActionPanelEl.appendChild(pHint);
       } else if (!hasDrawnThisTurn) {
         mainBtn.textContent = `ドロー (${deckCount})`;
-        const canDrawNow = deckCount > 0 && (!pendingPlacement || isBlackFinishOnPending);
-        mainBtn.disabled = !canDrawNow;
-        mainBtn.style.background = canDrawNow ? "#0284c7" : "#334155";
-        mainBtn.style.borderColor = canDrawNow ? "#38bdf8" : "#475569";
+        mainBtn.disabled = deckCount <= 0 || (Boolean(pendingPlacement) && !isBlackFinishOnPending);
         mainBtn.addEventListener("click", callbacks.onDrawCard);
         els.sideActionPanelEl.appendChild(mainBtn);
-
-        if (isBlackFinishOnPending) {
-          const bHint = document.createElement("div");
-          bHint.className = "side-sub-hint";
-          bHint.style.color = "#fde68a";
-          bHint.textContent = "ドローして手札を増やせます";
-          els.sideActionPanelEl.appendChild(bHint);
-        }
       } else {
         mainBtn.textContent = "パス";
         mainBtn.disabled = Boolean(pendingPlacement);
-        mainBtn.style.background = !pendingPlacement ? "#d97706" : "#334155";
-        mainBtn.style.borderColor = !pendingPlacement ? "#fbbf24" : "#475569";
         mainBtn.addEventListener("click", callbacks.onPassTurn);
         els.sideActionPanelEl.appendChild(mainBtn);
       }
     }
   }
 
-  // 下部手札バー
-  els.handLabelEl.textContent = canAct
-    ? `${viewerName}（あなたの番・手札 ${myHand.length}枚 / タップまたはドラッグ）`
-    : `${viewerName}（手札 ${myHand.length}枚 / 現在の手番: ${activePlayerName}）`;
+  els.handLabelEl.textContent = isFinishedViewer
+    ? `${viewerName}（勝ち抜け済み・上のプレイヤーをタップで手札観察）`
+    : canAct
+      ? `${viewerName}（あなたの番・手札 ${myHand.length}枚）`
+      : `${viewerName}（手札 ${myHand.length}枚 / 手番: ${activePlayerName}）`;
 
   els.handViewportEl.innerHTML = "";
-  const dragUid = dragState && dragState.isDragging ? dragState.card.uid : null;
+  const dragUid = dragState?.isDragging ? dragState.card.uid : null;
   const pendingUid = pendingPlacement ? pendingPlacement.card.uid : null;
-  const selectedUid =
-    resetPhase === "selecting_card"
-      ? selectedResetCardUid
-      : selectedHandCard
-        ? selectedHandCard.uid
-        : null;
+  const selectedUid = resetPhase === "selecting_card" ? selectedResetCardUid : selectedHandCard?.uid || null;
 
   myHand.forEach((card) => {
     const tile = document.createElement("div");
     tile.className = "game-card-tile hand-card";
-
-    if (selectedUid && card.uid === selectedUid) {
-      tile.classList.add("selected-card");
-    }
-    if (card.uid === dragUid || card.uid === pendingUid) {
-      tile.classList.add("hidden-in-hand");
-    }
-
-    const rot =
-      selectedHandCard && selectedHandCard.uid === card.uid ? selectedHandCard.rotation || 0 : card.rotation || 0;
+    if (selectedUid && card.uid === selectedUid) tile.classList.add("selected-card");
+    if (card.uid === dragUid || card.uid === pendingUid) tile.classList.add("hidden-in-hand");
+    const rot = selectedHandCard?.uid === card.uid ? selectedHandCard.rotation || 0 : card.rotation || 0;
     tile.appendChild(createCardSvgElement(card, rot));
     tile.addEventListener("pointerdown", (e) => callbacks.onHandCardPointerDown(e, card), { passive: false });
     els.handViewportEl.appendChild(tile);
