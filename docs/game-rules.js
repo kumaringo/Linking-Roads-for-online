@@ -1,6 +1,6 @@
 import { CARD_CODES, parseCardCode, rotateCardCode } from "./card.js";
 
-export const INITIAL_HAND_SIZE = 7;
+export const INITIAL_HAND_SIZE = 3;
 export const BLACK_EDGE_CODE = 5;
 
 export function cellKey(gx, gy) {

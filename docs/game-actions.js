@@ -9,64 +9,76 @@ export function createGameActions(ctx) {
     const sorted = [...alive].sort(
       (a, b) => (s.handsByPlayer[a]?.length || 0) - (s.handsByPlayer[b]?.length || 0) || players.indexOf(a) - players.indexOf(b)
     );
-    s.finishedOrder = [...s.finishedOrder.filter((p) => !ctx.isDisconnected(p)), ...sorted];
-    s.rankings = ctx.buildRankings(s.finishedOrder, []);
-    s.isGameFinished = true;
-    s.finishReason = reasonText;
-    s.resetPhase = "none";
-    s.pendingPlacement = null;
-    s.selectedHandCard = null;
+    const finishedOrder = [...s.finishedOrder.filter((p) => !ctx.isDisconnected(p)), ...sorted];
+    ctx.setState({
+      finishedOrder,
+      rankings: ctx.buildRankings(finishedOrder, []),
+      isGameFinished: true,
+      finishReason: reasonText,
+      resetPhase: "none",
+      pendingPlacement: null,
+      selectedHandCard: null
+    });
     ctx.clearResetTimer();
   }
 
-  function finishIfSoloRemaining(viewer) {
-    const s = ctx.getState();
-    if (!s.finishedOrder.includes(viewer)) s.finishedOrder.push(viewer);
+  function finishIfSoloRemaining(viewer, finishedOrder) {
     ctx.releaseDisconnectIfFinished();
-    const alive = ctx.getAllPlayers().filter((p) => !s.finishedOrder.includes(p) && !ctx.isDisconnected(p));
+    const alive = ctx.getAllPlayers().filter((p) => !finishedOrder.includes(p) && !ctx.isDisconnected(p));
     if (alive.length <= 1) {
-      s.rankings = ctx.buildRankings(s.finishedOrder, alive);
-      s.isGameFinished = true;
-      s.finishReason = "順位が確定しました（勝ち抜け者は順位維持・退出者は最下位）。";
+      ctx.setState({
+        finishedOrder,
+        rankings: ctx.buildRankings(finishedOrder, alive),
+        isGameFinished: true,
+        finishReason: "順位が確定しました（勝ち抜け者は順位維持・退出者は最下位）。"
+      });
     } else {
-      s.rankings = ctx.buildRankings(s.finishedOrder, []);
+      ctx.setState({ finishedOrder, rankings: ctx.buildRankings(finishedOrder, []) });
     }
-    ctx.syncAndRender();
   }
 
   function performPassForPlayer(targetName) {
     const s = ctx.getState();
     const players = ctx.getAllPlayers();
     const activeCount = Math.max(1, players.filter((n) => !s.finishedOrder.includes(n) && !ctx.isDisconnected(n)).length);
-    if (s.consecutivePassCount === 0 || !s.firstPassPlayerName || ctx.isDisconnected(s.firstPassPlayerName)) {
-      s.firstPassPlayerName = targetName;
-    }
-    s.consecutivePassCount += 1;
+    const firstPassPlayerName =
+      s.consecutivePassCount === 0 || !s.firstPassPlayerName || ctx.isDisconnected(s.firstPassPlayerName)
+        ? targetName
+        : s.firstPassPlayerName;
+    const consecutivePassCount = s.consecutivePassCount + 1;
 
-    if (s.consecutivePassCount >= activeCount) {
-      const firstIdx = players.indexOf(s.firstPassPlayerName);
-      s.boardCells = {};
-      s.lastPlacedCell = null;
-      ctx.resetBoardView();
-      const drewLast = s.sharedDeck.length === 1;
-      if (s.sharedDeck.length > 0) {
-        s.boardCells[cellKey(0, 0)] = { gx: 0, gy: 0, card: { ...s.sharedDeck.shift(), rotation: 0 } };
-        s.lastPlacedCell = { gx: 0, gy: 0 };
+    if (consecutivePassCount >= activeCount) {
+      const nextDeck = [...s.sharedDeck];
+      const drewLast = nextDeck.length === 1;
+      const boardCells = {};
+      let lastPlacedCell = null;
+      if (nextDeck.length > 0) {
+        boardCells[cellKey(0, 0)] = { gx: 0, gy: 0, card: { ...nextDeck.shift(), rotation: 0 } };
+        lastPlacedCell = { gx: 0, gy: 0 };
       }
-      s.currentTurnIndex =
+      const firstIdx = players.indexOf(firstPassPlayerName);
+      const currentTurnIndex =
         firstIdx >= 0 && !ctx.isDisconnected(players[firstIdx]) && !s.finishedOrder.includes(players[firstIdx])
           ? firstIdx
           : ctx.findNextAliveIndex(s.currentTurnIndex);
-      s.consecutivePassCount = 0;
-      s.firstPassPlayerName = null;
-      s.hasDrawnThisTurn = false;
-      s.pendingPenaltyCount = 0;
-      s.boardResetNotice = `パスが1周したため盤面をリセットしました。${players[s.currentTurnIndex]} から置いてください。`;
+      ctx.resetBoardView();
+      ctx.setState({
+        sharedDeck: nextDeck,
+        boardCells,
+        lastPlacedCell,
+        currentTurnIndex,
+        consecutivePassCount: 0,
+        firstPassPlayerName: null,
+        hasDrawnThisTurn: false,
+        pendingPenaltyCount: 0,
+        boardResetNotice: `パスが1周したため盤面をリセットしました。${players[currentTurnIndex]} から置いてください。`
+      });
       if (drewLast) finalizeOnDeckEmpty("最後の山札が引かれたため、手札が少ない順に順位を決定しました。");
       ctx.syncAndRender();
       return;
     }
-    s.boardResetNotice = "";
+
+    ctx.setState({ consecutivePassCount, firstPassPlayerName, boardResetNotice: "" });
     ctx.advanceTurn(0);
   }
 
@@ -78,40 +90,86 @@ export function createGameActions(ctx) {
     const { gx, gy, card, rotation } = s.pendingPlacement;
 
     if (hand.length === 1 && hasBlackEdge(card)) {
-      s.pendingPlacement.isValidConnection = false;
-      s.pendingPlacement.reason = "スペシャルを含むカードではあがれません";
+      ctx.setState({
+        pendingPlacement: { ...s.pendingPlacement, isValidConnection: false, reason: "スペシャルを含むカードではあがれません" }
+      });
       ctx.requestRender();
       return;
     }
 
-    s.handsByPlayer[viewer] = hand.filter((c) => c.uid !== card.uid);
-    s.boardCells[cellKey(gx, gy)] = { gx, gy, card: { ...card, rotation } };
-    s.lastConnectorName = viewer;
-    s.lastPlacedCell = { gx, gy };
-    s.consecutivePassCount = 0;
-    s.firstPassPlayerName = null;
-    s.pendingPlacement = null;
-    s.selectedHandCard = null;
+    const nextHand = hand.filter((c) => c.uid !== card.uid);
+    let nextDeck = [...s.sharedDeck];
+    let handsByPlayer = { ...s.handsByPlayer, [viewer]: nextHand };
+    const boardCells = { ...s.boardCells, [cellKey(gx, gy)]: { gx, gy, card: { ...card, rotation } } };
 
-    if (s.handsByPlayer[viewer].length === 0) {
-      s.boardResetNotice = `${viewer} が ${s.finishedOrder.length + 1}位で勝ち抜けました！`;
-      finishIfSoloRemaining(viewer);
+    ctx.setState({
+      handsByPlayer,
+      boardCells,
+      lastConnectorName: viewer,
+      lastPlacedCell: { gx, gy },
+      consecutivePassCount: 0,
+      firstPassPlayerName: null,
+      pendingPlacement: null,
+      selectedHandCard: null
+    });
+
+    const isClosedBoard = !hasAnyPhysicalConnectionSpot(boardCells, nextDeck, handsByPlayer);
+
+    // 勝ち抜けた（手札0枚）ときの処理
+    if (nextHand.length === 0) {
+      if (isClosedBoard) {
+        if (nextDeck.length === 0) {
+          finalizeOnDeckEmpty("閉じ切った状態で山札もないため、手札が少ない順に順位を決定しました。");
+          ctx.syncAndRender();
+          return;
+        }
+        const drewLast = nextDeck.length === 1;
+        const drawnCard = nextDeck.shift();
+        handsByPlayer = { ...handsByPlayer, [viewer]: [drawnCard] };
+        const filteredOrder = s.finishedOrder.filter((p) => p !== viewer);
+        ctx.setState({
+          sharedDeck: nextDeck,
+          handsByPlayer,
+          finishedOrder: filteredOrder,
+          boardResetNotice: `${viewer} は勝ち抜け時に盤面が閉じ切ったため、山札から1枚引きました。`
+        });
+        if (drewLast) {
+          finalizeOnDeckEmpty(`最後の山札を ${viewer} が引いたため、手札が少ない順に順位を決定しました。`);
+          ctx.syncAndRender();
+          return;
+        }
+        ctx.advanceTurn(card.num > 0 ? s.pendingPenaltyCount + card.num : 0);
+        return;
+      }
+
+      const finishedOrder = s.finishedOrder.includes(viewer) ? [...s.finishedOrder] : [...s.finishedOrder, viewer];
+      ctx.setState({
+        finishedOrder,
+        boardResetNotice: `${viewer} が ${finishedOrder.length}位で勝ち抜けました！`
+      });
+      finishIfSoloRemaining(viewer, finishedOrder);
+      ctx.syncAndRender();
+      if (!ctx.getState().isGameFinished) {
+        ctx.advanceTurn(0);
+      }
       return;
     }
 
-    if (!hasAnyPhysicalConnectionSpot(s.boardCells, s.sharedDeck, s.handsByPlayer)) {
+    if (isClosedBoard) {
       const idx = ctx.getAllPlayers().indexOf(viewer);
-      if (idx >= 0) s.currentTurnIndex = idx;
-      s.resetPhase = "waiting_2s";
-      s.resetTargetPlayer = viewer;
-      s.selectedResetCardUid = null;
-      s.boardResetNotice = "繋がる場所がなくなりました。2秒後にカード選択へ進みます...";
+      ctx.setState({
+        currentTurnIndex: idx >= 0 ? idx : s.currentTurnIndex,
+        resetPhase: "waiting_2s",
+        resetTargetPlayer: viewer,
+        selectedResetCardUid: null,
+        boardResetNotice: "繋がる場所がなくなりました。2秒後にカード選択へ進みます..."
+      });
       ctx.syncAndRender();
       ctx.scheduleResetSelect(viewer);
       return;
     }
 
-    s.boardResetNotice = "";
+    ctx.setState({ boardResetNotice: "" });
     ctx.advanceTurn(card.num > 0 ? s.pendingPenaltyCount + card.num : 0);
   }
 
