@@ -3,20 +3,27 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Linking Roads for online</title>
+  <title>Linking Roads for online ver1.0</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <section id="lobby-screen" class="screen active">
-    <div id="step-login">
-      <h1>ロビー</h1>
+  <section id="auth-screen" class="screen active">
+    <div id="step-auth">
+      <h1>Linking Roads</h1>
+      <div class="hint">Googleアカウントでログインしてロビーへ進みます。</div>
+      <div class="btn-row">
+        <button id="google-login-btn" type="button">Googleでログイン</button>
+      </div>
+      <div id="auth-status-text" class="hint"></div>
+      <div id="auth-error" class="error-msg"></div>
+    </div>
+  </section>
 
-      <div id="google-auth-area" class="field">
-        <label>Googleアカウント連携</label>
-        <div class="btn-row" style="margin-top: 0;">
-          <button id="google-login-btn" type="button">Googleでログイン</button>
-          <button id="google-logout-btn" class="secondary" type="button" disabled>ログアウト</button>
-        </div>
+  <section id="lobby-screen" class="screen">
+    <div id="step-login">
+      <div class="game-header">
+        <h1>ロビー</h1>
+        <button id="google-logout-btn" class="secondary" type="button">ログアウト</button>
       </div>
 
       <div id="account-settings-area" class="field">
@@ -26,18 +33,17 @@
           <input
             id="account-display-name-input"
             type="text"
-            placeholder="Google連携後の表示名を変更"
+            placeholder="プレイヤー名を変更"
             maxlength="20"
-            disabled
           />
-          <button id="save-account-name-btn" class="secondary" type="button" disabled>名前を保存</button>
+          <button id="save-account-name-btn" class="secondary" type="button">名前を保存</button>
         </div>
         <div id="account-save-status" class="hint"></div>
       </div>
 
       <div class="btn-row">
-        <button id="create-room-btn" type="button" disabled>ルーム作成</button>
-        <button id="join-room-btn" class="secondary" type="button" disabled>ルーム参加</button>
+        <button id="create-room-btn" type="button">ルーム作成</button>
+        <button id="join-room-btn" class="secondary" type="button">ルーム参加</button>
       </div>
       <div id="lobby-error" class="error-msg"></div>
     </div>

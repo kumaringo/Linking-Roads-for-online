@@ -20,6 +20,7 @@ const els = {
 };
 
 let renderFrameId = null, needsRender = true, exitCallback = null, sessionState = null, resetTimerId = null;
+let turnOrder = [];
 let sharedDeck = [], handsByPlayer = {}, boardCells = {}, currentTurnIndex = 0, hasDrawnThisTurn = false;
 let pendingPenaltyCount = 0, lastConnectorName = null, lastPlacedCell = null, boardResetNotice = "";
 let consecutivePassCount = 0, firstPassPlayerName = null, finishedOrder = [], rankings = [];
@@ -30,7 +31,19 @@ let spectateChoiceMade = false, inspectedPlayerName = "";
 
 const requestRender = () => { needsRender = true; };
 const clearResetTimer = () => { if (resetTimerId) { clearTimeout(resetTimerId); resetTimerId = null; } };
-const getAllPlayers = () => !sessionState ? [] : (Array.isArray(sessionState.players) && sessionState.players.length > 0 ? sessionState.players : [sessionState.playerName || "Player"]);
+const getAllPlayers = () => {
+  if (!sessionState) return [];
+  if (Array.isArray(turnOrder) && turnOrder.length > 0) return turnOrder;
+  if (Array.isArray(sessionState.turnOrder) && sessionState.turnOrder.length > 0) return sessionState.turnOrder;
+  return Array.isArray(sessionState.players) && sessionState.players.length > 0
+    ? sessionState.players
+    : [sessionState.playerName || "Player"];
+};
+const getOrderedOpponents = (players, viewerName) => {
+  const idx = players.indexOf(viewerName);
+  if (idx === -1) return players.filter((p) => p !== viewerName);
+  return [...players.slice(idx + 1), ...players.slice(0, idx)];
+};
 const getActivePlayerName = () => { const p = getAllPlayers(); return p.length === 0 ? (sessionState?.playerName || "Player") : p[currentTurnIndex % p.length]; };
 const getViewerName = () => sessionState?.playerName || getActivePlayerName();
 const getViewerHand = () => handsByPlayer[getViewerName()] || [];
@@ -42,6 +55,7 @@ const evaluateConnection = (gx, gy, card, rot) => evaluateConnectionAt(boardCell
 
 function getSyncSnapshot() {
   return {
+    turnOrder: getAllPlayers(),
     sharedDeck, handsByPlayer, boardCells, currentTurnIndex, hasDrawnThisTurn, pendingPenaltyCount,
     lastConnectorName, lastPlacedCell, boardResetNotice, consecutivePassCount, firstPassPlayerName,
     finishedOrder, rankings, isGameFinished, finishReason, resetPhase, resetTargetPlayer,
@@ -50,6 +64,7 @@ function getSyncSnapshot() {
 }
 
 function setGameState(patch) {
+  if ("turnOrder" in patch && Array.isArray(patch.turnOrder) && patch.turnOrder.length > 0) turnOrder = [...patch.turnOrder];
   if ("sharedDeck" in patch) sharedDeck = patch.sharedDeck;
   if ("handsByPlayer" in patch) handsByPlayer = patch.handsByPlayer;
   if ("boardCells" in patch) boardCells = patch.boardCells;
@@ -141,6 +156,7 @@ function handleDisconnectedPlayersCheck() {
 
 function applySnapshot(raw) {
   if (!raw || typeof raw !== "object") return;
+  if (Array.isArray(raw.turnOrder) && raw.turnOrder.length > 0) turnOrder = [...raw.turnOrder];
   sharedDeck = Array.isArray(raw.sharedDeck) ? raw.sharedDeck.map(deserializeCard).filter(Boolean) : [];
   const nextHands = {};
   for (const name of getAllPlayers()) nextHands[name] = Array.isArray(raw.handsByPlayer?.[name]) ? raw.handsByPlayer[name].map(deserializeCard).filter(Boolean) : [];
@@ -211,6 +227,7 @@ function cleanupAndExit() {
   clearResetTimer(); syncController.detach();
   if (renderFrameId) { cancelAnimationFrame(renderFrameId); renderFrameId = null; }
   needsRender = false; dragState = null; pendingPlacement = null; selectedHandCard = null; inspectedPlayerName = ""; spectateChoiceMade = false;
+  turnOrder = [];
   inputController.reset(); sessionState = null;
   if (typeof exitCallback === "function") exitCallback();
 }
@@ -228,7 +245,7 @@ function leaveAsWinnerOrSpectator() {
 const viewCallbacks = {
   onInspectPlayer: (name) => { inspectedPlayerName = inspectedPlayerName === name ? "" : name; requestRender(); },
   onCloseInspect: () => { inspectedPlayerName = ""; requestRender(); },
-  onChooseSpectate: () => { spectateChoiceMade = true; inspectedPlayerName = getAllPlayers().filter((p) => p !== getViewerName())[0] || ""; requestRender(); },
+  onChooseSpectate: () => { spectateChoiceMade = true; inspectedPlayerName = getOrderedOpponents(getAllPlayers(), getViewerName())[0] || ""; requestRender(); },
   onLeaveAsWinner: leaveAsWinnerOrSpectator,
   onLeaveFinishedGame: cleanupAndExit,
   onHandCardPointerDown: inputController.handleHandCardPointerDown,
@@ -294,8 +311,10 @@ const viewCallbacks = {
 
 function renderAll() {
   if (!sessionState) return;
+  const allPlayers = getAllPlayers();
   const viewerName = getViewerName(), activePlayerName = getActivePlayerName(), finishedViewer = isFinishedViewer();
   const canAct = isMyTurn() && resetPhase === "none" && !isGameFinished, myHand = getViewerHand();
+  const orderedOpponents = getOrderedOpponents(allPlayers, viewerName);
   els.returnLobbyBtn.style.display = isGameFinished ? "inline-block" : "none";
   const validSpotKeys = selectedHandCard && isMyTurn() && !pendingPlacement ? computeValidSpotKeysForCard(boardCells, selectedHandCard, selectedHandCard.rotation || 0, pendingPenaltyCount, myHand.length) : new Set();
 
@@ -307,7 +326,7 @@ function renderAll() {
   }
 
   const canInspectHands = finishedViewer || isGameFinished;
-  renderOtherPlayersView(els.otherPlayersEl, { viewerName, maxPlayers: sessionState.maxPlayers, players: getAllPlayers(), handsByPlayer, finishedOrder, disconnectedPlayers, canInspectHands, inspectedPlayerName }, viewCallbacks);
+  renderOtherPlayersView(els.otherPlayersEl, { viewerName, activePlayerName, maxPlayers: sessionState.maxPlayers, players: allPlayers, turnOrder: allPlayers, orderedOpponents, handsByPlayer, finishedOrder, disconnectedPlayers, canInspectHands, inspectedPlayerName }, viewCallbacks);
   renderSpectatorHandPanel(els.spectatorHandPanelEl, { isSpectating: canInspectHands, inspectedPlayerName, handsByPlayer }, viewCallbacks);
   renderBoardView(els, { boardCells, boardPanX, boardPanY, boardScale, validSpotKeys, dragState, pendingPlacement, lastPlacedCell, isGameFinished, rankings, finishReason, myHandCount: myHand.length }, viewCallbacks);
   renderSideAndHandView(els, { viewerName, activePlayerName, canAct, isFinishedViewer: finishedViewer, spectateChoiceMade, myHand, resetPhase, resetTargetPlayer, selectedResetCardUid, selectedHandCard, pendingPlacement, pendingPenaltyCount, hasDrawnThisTurn, deckCount: sharedDeck.length, dragState, isGameFinished }, viewCallbacks);
@@ -317,6 +336,7 @@ function loop() { if (!sessionState) return; if (needsRender) { needsRender = fa
 
 export async function mountGameScreen(config) {
   sessionState = config; exitCallback = config.onExitToLobby || null; clearResetTimer();
+  turnOrder = Array.isArray(config.turnOrder) && config.turnOrder.length > 0 ? [...config.turnOrder] : (Array.isArray(config.players) ? [...config.players] : []);
   boardPanX = 0; boardPanY = 0; boardScale = 1; dragState = null; pendingPlacement = null; selectedHandCard = null;
   disconnectedPlayers = {}; spectateChoiceMade = false; inspectedPlayerName = ""; inputController.reset();
   els.returnLobbyBtn.style.display = "none";
@@ -324,7 +344,8 @@ export async function mountGameScreen(config) {
   els.playerLabelEl.textContent = ` / プレイヤー: ${config.playerName}（${config.maxPlayers}人設定）`;
 
   await syncController.connect(config, () => {
-    const dealt = dealHandsToPlayers(createDeck(true), getAllPlayers(), INITIAL_HAND_SIZE);
+    const players = getAllPlayers();
+    const dealt = dealHandsToPlayers(createDeck(true), players, INITIAL_HAND_SIZE);
     handsByPlayer = dealt.hands;
     const nextDeck = [...dealt.remainingDeck];
     boardCells = nextDeck.length > 0 ? { [cellKey(0, 0)]: { gx: 0, gy: 0, card: { ...nextDeck.shift(), rotation: 0 } } } : {};
