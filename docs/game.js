@@ -215,11 +215,21 @@ function cleanupAndExit() {
   if (typeof exitCallback === "function") exitCallback();
 }
 
+function leaveAsWinnerOrSpectator() {
+  const viewer = getViewerName();
+  if (sessionState && viewer && !isGameFinished) {
+    disconnectedPlayers = { ...disconnectedPlayers, [viewer]: true };
+    syncController.persist(getSyncSnapshot());
+  }
+  syncController.releaseDisconnect();
+  cleanupAndExit();
+}
+
 const viewCallbacks = {
   onInspectPlayer: (name) => { inspectedPlayerName = inspectedPlayerName === name ? "" : name; requestRender(); },
   onCloseInspect: () => { inspectedPlayerName = ""; requestRender(); },
   onChooseSpectate: () => { spectateChoiceMade = true; inspectedPlayerName = getAllPlayers().filter((p) => p !== getViewerName())[0] || ""; requestRender(); },
-  onLeaveAsWinner: cleanupAndExit,
+  onLeaveAsWinner: leaveAsWinnerOrSpectator,
   onLeaveFinishedGame: cleanupAndExit,
   onHandCardPointerDown: inputController.handleHandCardPointerDown,
   onRotateSelected: (delta) => { if (selectedHandCard) { selectedHandCard = { ...selectedHandCard, rotation: (((selectedHandCard.rotation || 0) + delta) % 4 + 4) % 4 }; requestRender(); } },
