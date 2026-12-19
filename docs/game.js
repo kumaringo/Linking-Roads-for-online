@@ -139,7 +139,6 @@ function isAutoHandler() {
   return Boolean(firstAlive && firstAlive === getViewerName());
 }
 
-// 勝ち抜け済みのプレイヤーが抜けても最下位扱いにならないよう onDisconnect を解除
 function releaseDisconnectIfFinished() {
   if (disconnectRef && isFinishedViewer()) {
     onDisconnect(disconnectRef).cancel().catch(() => {});
@@ -511,14 +510,15 @@ const viewCallbacks = {
     boardCells[cellKey(gx, gy)] = { gx, gy, card: { ...card, rotation } };
     lastConnectorName = viewer;
     lastPlacedCell = { gx, gy };
-    boardResetNotice = `${viewer} が ${finishedOrder.length + 1}位で勝ち抜けました！`;
     consecutivePassCount = 0;
     firstPassPlayerName = null;
     pendingPlacement = null;
     selectedHandCard = null;
 
+    // 自分の手札が0枚になったときだけ勝ち抜け
     if (nextHand.length === 0) {
       if (!finishedOrder.includes(viewer)) finishedOrder.push(viewer);
+      boardResetNotice = `${viewer} が ${finishedOrder.length}位で勝ち抜けました！`;
       releaseDisconnectIfFinished();
       const remainingAlive = getAllPlayers().filter((p) => !finishedOrder.includes(p) && !isDisconnected(p));
       if (remainingAlive.length <= 1) {
@@ -533,6 +533,38 @@ const viewCallbacks = {
       return;
     }
 
+    // 閉じた図形などで物理的に繋がる場所がなくなった場合のリセット処理
+    if (!hasAnyPhysicalConnectionSpot(boardCells, sharedDeck, handsByPlayer)) {
+      const players = getAllPlayers();
+      const idx = players.indexOf(viewer);
+      if (idx >= 0) currentTurnIndex = idx;
+      resetPhase = "waiting_2s";
+      resetTargetPlayer = viewer;
+      selectedResetCardUid = null;
+      boardResetNotice = "繋がる場所がなくなりました。2秒後にカード選択へ進みます...";
+      persistSharedGameState();
+      requestRender();
+      clearResetTimer();
+      resetTimerId = setTimeout(() => {
+        resetTimerId = null;
+        if (!sessionState || isGameFinished) return;
+        boardCells = {};
+        boardPanX = 0;
+        boardPanY = 0;
+        boardScale = 1;
+        lastPlacedCell = null;
+        hasDrawnThisTurn = false;
+        pendingPenaltyCount = 0;
+        resetPhase = "selecting_card";
+        selectedResetCardUid = null;
+        boardResetNotice = `${resetTargetPlayer} の番: 手札から1枚選択して「決定」を押してください`;
+        persistSharedGameState();
+        requestRender();
+      }, 2000);
+      return;
+    }
+
+    boardResetNotice = "";
     advanceTurn(card.num > 0 ? pendingPenaltyCount + card.num : 0);
   },
   onDrawCard: () => {
@@ -576,13 +608,40 @@ const viewCallbacks = {
     const hand = getViewerHand();
     const chosen = hand.find((c) => c.uid === selectedResetCardUid);
     if (!chosen) return;
+    if (hand.length === 1 && hasBlackEdge(chosen)) {
+      boardResetNotice = "スペシャルを含むカードではあがれません。別のカードを選択してください。";
+      persistSharedGameState();
+      requestRender();
+      return;
+    }
     const nextHand = hand.filter((c) => c.uid !== chosen.uid);
     handsByPlayer[viewer] = nextHand;
     boardCells = { [cellKey(0, 0)]: { gx: 0, gy: 0, card: { ...chosen, rotation: 0 } } };
     lastPlacedCell = { gx: 0, gy: 0 };
+    consecutivePassCount = 0;
+    firstPassPlayerName = null;
     resetPhase = "none";
     resetTargetPlayer = null;
     selectedResetCardUid = null;
+    selectedHandCard = null;
+    boardResetNotice = "";
+
+    if (nextHand.length === 0) {
+      if (!finishedOrder.includes(viewer)) finishedOrder.push(viewer);
+      releaseDisconnectIfFinished();
+      const remainingAlive = getAllPlayers().filter((p) => !finishedOrder.includes(p) && !isDisconnected(p));
+      if (remainingAlive.length <= 1) {
+        rankings = buildRankings(finishedOrder, remainingAlive);
+        isGameFinished = true;
+        finishReason = "順位が確定しました（勝ち抜け者は順位維持・退出者は最下位）。";
+      } else {
+        rankings = buildRankings(finishedOrder, []);
+      }
+      persistSharedGameState();
+      requestRender();
+      return;
+    }
+
     advanceTurn(chosen.num > 0 ? pendingPenaltyCount + chosen.num : 0);
   },
   onClearResetCard: () => {
@@ -636,11 +695,7 @@ function renderAll() {
 
   renderSpectatorHandPanel(
     els.spectatorHandPanelEl,
-    {
-      isSpectating: canInspectHands,
-      inspectedPlayerName,
-      handsByPlayer
-    },
+    { isSpectating: canInspectHands, inspectedPlayerName, handsByPlayer },
     viewCallbacks
   );
 

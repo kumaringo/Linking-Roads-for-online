@@ -4,6 +4,17 @@ import { hasBlackEdge } from "./game-rules.js";
 export const BASE_TILE_SIZE = 56;
 export const BASE_TILE_GAP = 4;
 
+function styleActionButton(btn, { bg, border, color = "#ffffff" }) {
+  btn.style.background = bg;
+  btn.style.border = `1px solid ${border}`;
+  btn.style.color = color;
+  btn.style.borderRadius = "8px";
+  btn.style.padding = "8px 10px";
+  btn.style.fontWeight = "bold";
+  btn.style.cursor = btn.disabled ? "not-allowed" : "pointer";
+  btn.style.opacity = btn.disabled ? "0.55" : "1";
+}
+
 export function createCardSvgElement(card, rotationOverride = null) {
   const baseCode = card && Array.isArray(card.raw) ? card.raw : [0, 0, 0, 0, 0];
   const turns =
@@ -122,9 +133,7 @@ export function renderOtherPlayersView(containerEl, state, callbacks = {}) {
 
     const cardEl = document.createElement("div");
     cardEl.className = "other-player-card";
-    if (inspectedPlayerName === name) {
-      cardEl.style.outline = "2px solid #38bdf8";
-    }
+    if (inspectedPlayerName === name) cardEl.style.outline = "2px solid #38bdf8";
     if (canInspectHands) {
       cardEl.style.cursor = "pointer";
       cardEl.addEventListener("click", () => callbacks.onInspectPlayer?.(name));
@@ -220,6 +229,7 @@ export function renderSpectatorHandPanel(panelEl, { isSpectating, inspectedPlaye
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.textContent = "閉じる";
+  styleActionButton(closeBtn, { bg: "#1e293b", border: "#94a3b8" });
   closeBtn.style.marginLeft = "auto";
   closeBtn.addEventListener("click", () => callbacks.onCloseInspect?.());
   panelEl.appendChild(closeBtn);
@@ -329,7 +339,7 @@ export function renderBoardView(els, state, callbacks) {
       {
         label: isBlackFinishBlocked ? "スペシャルを含むカードではあがれません" : "決定",
         bg: canConfirm ? "#15803d" : "#334155",
-        border: canConfirm ? "#4ade80" : "#475569",
+        border: canConfirm ? "#4ade80" : "#64748b",
         disabled: !canConfirm,
         onClick: callbacks.onConfirmPending
       },
@@ -341,8 +351,7 @@ export function renderBoardView(els, state, callbacks) {
       btn.type = "button";
       btn.textContent = b.label;
       btn.disabled = b.disabled;
-      btn.style.background = b.bg;
-      btn.style.borderColor = b.border;
+      styleActionButton(btn, { bg: b.bg, border: b.border });
       if (b.label === "スペシャルを含むカードではあがれません") btn.style.gridColumn = "1 / -1";
       btn.addEventListener("click", b.onClick);
       grid.appendChild(btn);
@@ -411,7 +420,6 @@ export function renderSideAndHandView(els, state, callbacks) {
 
   els.sideActionPanelEl.innerHTML = "";
 
-  // 勝ち抜け済みプレイヤー向けの二択（観戦を続ける / ロビーへ戻る）
   if (isFinishedViewer && !isGameFinished && !spectateChoiceMade) {
     const hint = document.createElement("div");
     hint.className = "side-sub-hint";
@@ -422,16 +430,14 @@ export function renderSideAndHandView(els, state, callbacks) {
     const watchBtn = document.createElement("button");
     watchBtn.type = "button";
     watchBtn.textContent = "観戦を続ける";
-    watchBtn.style.background = "#0284c7";
-    watchBtn.style.borderColor = "#38bdf8";
+    styleActionButton(watchBtn, { bg: "#0284c7", border: "#38bdf8" });
     watchBtn.addEventListener("click", callbacks.onChooseSpectate);
     els.sideActionPanelEl.appendChild(watchBtn);
 
     const leaveBtn = document.createElement("button");
     leaveBtn.type = "button";
     leaveBtn.textContent = "ロビーへ戻る";
-    leaveBtn.style.background = "#334155";
-    leaveBtn.style.borderColor = "#94a3b8";
+    styleActionButton(leaveBtn, { bg: "#334155", border: "#94a3b8" });
     leaveBtn.addEventListener("click", callbacks.onLeaveAsWinner);
     els.sideActionPanelEl.appendChild(leaveBtn);
   } else if (!isGameFinished) {
@@ -448,12 +454,14 @@ export function renderSideAndHandView(els, state, callbacks) {
         confirmBtn.type = "button";
         confirmBtn.textContent = "決定（自動配置）";
         confirmBtn.disabled = !selectedResetCardUid;
+        styleActionButton(confirmBtn, { bg: "#15803d", border: "#4ade80" });
         confirmBtn.addEventListener("click", callbacks.onConfirmResetCard);
 
         const clearBtn = document.createElement("button");
         clearBtn.type = "button";
         clearBtn.textContent = "選択解除";
         clearBtn.disabled = !selectedResetCardUid;
+        styleActionButton(clearBtn, { bg: "#1e293b", border: "#94a3b8" });
         clearBtn.addEventListener("click", callbacks.onClearResetCard);
 
         els.sideActionPanelEl.appendChild(confirmBtn);
@@ -469,11 +477,13 @@ export function renderSideAndHandView(els, state, callbacks) {
         const leftBtn = document.createElement("button");
         leftBtn.type = "button";
         leftBtn.textContent = "左回転";
+        styleActionButton(leftBtn, { bg: "#1e293b", border: "#94a3b8" });
         leftBtn.addEventListener("click", () => callbacks.onRotateSelected(-1));
 
         const rightBtn = document.createElement("button");
         rightBtn.type = "button";
         rightBtn.textContent = "右回転";
+        styleActionButton(rightBtn, { bg: "#1e293b", border: "#94a3b8" });
         rightBtn.addEventListener("click", () => callbacks.onRotateSelected(1));
 
         rotRow.appendChild(leftBtn);
@@ -483,12 +493,14 @@ export function renderSideAndHandView(els, state, callbacks) {
         const placeBtn = document.createElement("button");
         placeBtn.type = "button";
         placeBtn.textContent = "配置";
+        styleActionButton(placeBtn, { bg: "#059669", border: "#34d399" });
         placeBtn.addEventListener("click", callbacks.onPlaceSelected);
         els.sideActionPanelEl.appendChild(placeBtn);
 
         const unselectBtn = document.createElement("button");
         unselectBtn.type = "button";
         unselectBtn.textContent = "選択解除";
+        styleActionButton(unselectBtn, { bg: "#334155", border: "#94a3b8" });
         unselectBtn.addEventListener("click", callbacks.onUnselectCard);
         els.sideActionPanelEl.appendChild(unselectBtn);
       }
@@ -498,16 +510,19 @@ export function renderSideAndHandView(els, state, callbacks) {
       if (pendingPenaltyCount > 0) {
         mainBtn.textContent = `ペナルティドロー (${pendingPenaltyCount})`;
         mainBtn.disabled = deckCount <= 0 || Boolean(pendingPlacement);
+        styleActionButton(mainBtn, { bg: "#be123c", border: "#fb7185" });
         mainBtn.addEventListener("click", callbacks.onPenaltyDraw);
         els.sideActionPanelEl.appendChild(mainBtn);
       } else if (!hasDrawnThisTurn) {
         mainBtn.textContent = `ドロー (${deckCount})`;
         mainBtn.disabled = deckCount <= 0 || (Boolean(pendingPlacement) && !isBlackFinishOnPending);
+        styleActionButton(mainBtn, { bg: "#0284c7", border: "#38bdf8" });
         mainBtn.addEventListener("click", callbacks.onDrawCard);
         els.sideActionPanelEl.appendChild(mainBtn);
       } else {
         mainBtn.textContent = "パス";
         mainBtn.disabled = Boolean(pendingPlacement);
+        styleActionButton(mainBtn, { bg: "#d97706", border: "#fbbf24" });
         mainBtn.addEventListener("click", callbacks.onPassTurn);
         els.sideActionPanelEl.appendChild(mainBtn);
       }
