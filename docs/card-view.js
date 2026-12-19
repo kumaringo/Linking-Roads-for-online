@@ -281,6 +281,14 @@ export function renderBoardView(els, state, callbacks) {
       row.textContent = `${item.rank}位: ${item.name}（残り手札 ${item.cardCount}枚）`;
       els.rankingOverlayEl.appendChild(row);
     });
+
+    const exitBtn = document.createElement("button");
+    exitBtn.type = "button";
+    exitBtn.textContent = "ロビーへ戻る";
+    styleActionButton(exitBtn, { bg: "#0284c7", border: "#38bdf8" });
+    exitBtn.style.marginTop = "12px";
+    exitBtn.addEventListener("click", () => callbacks.onLeaveFinishedGame?.());
+    els.rankingOverlayEl.appendChild(exitBtn);
   } else {
     els.rankingOverlayEl.style.display = "none";
     els.rankingOverlayEl.innerHTML = "";
@@ -309,6 +317,19 @@ export function renderSideAndHandView(els, state, callbacks) {
     styleActionButton(watchBtn, { bg: "#0284c7", border: "#38bdf8" });
     watchBtn.addEventListener("click", callbacks.onChooseSpectate);
     els.sideActionPanelEl.appendChild(watchBtn);
+
+    const leaveBtn = document.createElement("button");
+    leaveBtn.type = "button";
+    leaveBtn.textContent = "ロビーへ戻る";
+    styleActionButton(leaveBtn, { bg: "#334155", border: "#94a3b8" });
+    leaveBtn.addEventListener("click", callbacks.onLeaveAsWinner);
+    els.sideActionPanelEl.appendChild(leaveBtn);
+  } else if (isFinishedViewer && !isGameFinished && spectateChoiceMade) {
+    const hint = document.createElement("div");
+    hint.className = "side-sub-hint";
+    hint.style.color = "#7dd3fc";
+    hint.textContent = "観戦中（好きなタイミングで退出可能）";
+    els.sideActionPanelEl.appendChild(hint);
 
     const leaveBtn = document.createElement("button");
     leaveBtn.type = "button";
