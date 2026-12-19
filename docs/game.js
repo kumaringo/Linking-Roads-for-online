@@ -118,7 +118,6 @@ function isMyTurn() {
   return Boolean(sessionState && !isGameFinished && getActivePlayerName() === getViewerName());
 }
 
-// 離脱したプレイヤーの自動処理を担当する「生きている最初のプレイヤー」かを判定（二重実行防止）
 function isAutoHandler() {
   const players = getAllPlayers();
   const firstAlive = players.find((p) => !disconnectedPlayers[p]);
@@ -222,7 +221,6 @@ function performPassForPlayer(targetName) {
   advanceTurn(0);
 }
 
-// 離脱したプレイヤーの手番が回ってきたときに自動で「1枚引いてパス」を実行
 function checkAndScheduleAutoTurnForDisconnected() {
   clearAutoPassTimer();
   if (!sessionState || isGameFinished || !isAutoHandler()) return;
@@ -236,7 +234,6 @@ function checkAndScheduleAutoTurnForDisconnected() {
     const currentActive = getActivePlayerName();
     if (!disconnectedPlayers[currentActive]) return;
 
-    // 盤面リセットのカード選択中だった場合は先頭カードを自動配置して進行
     if (resetPhase === "selecting_card" && resetTargetPlayer === currentActive) {
       const hand = handsByPlayer[currentActive] || [];
       const pick = hand.find((c) => !(hand.length === 1 && hasBlackEdge(c))) || hand[0];
@@ -260,7 +257,6 @@ function checkAndScheduleAutoTurnForDisconnected() {
 
     if (resetPhase !== "none") return;
 
-    // 1枚引く（ペナルティ中ならペナルティ分引く）
     const hand = [...(handsByPlayer[currentActive] || [])];
     const drawCount = pendingPenaltyCount > 0 ? Math.min(pendingPenaltyCount, sharedDeck.length) : sharedDeck.length > 0 ? 1 : 0;
     let drewLast = false;
@@ -279,7 +275,6 @@ function checkAndScheduleAutoTurnForDisconnected() {
       return;
     }
 
-    // パスして次の人へ
     performPassForPlayer(currentActive);
   }, 600);
 }
@@ -594,6 +589,9 @@ function renderAll() {
   const canAct = isMyTurn() && resetPhase === "none" && !isGameFinished;
   const myHand = getViewerHand();
 
+  // ゲーム終了時のみ「待機部屋に戻る」ボタンを表示
+  els.returnLobbyBtn.style.display = isGameFinished ? "inline-block" : "none";
+
   if (selectedHandCard && !myHand.some((c) => c.uid === selectedHandCard.uid)) {
     selectedHandCard = null;
   }
@@ -646,11 +644,11 @@ export async function mountGameScreen(config) {
   disconnectedPlayers = {};
   inputController.reset();
 
+  els.returnLobbyBtn.style.display = "none";
   els.roomLabelEl.textContent = `ルーム: ${config.roomCode}`;
   els.playerLabelEl.textContent = ` / プレイヤー: ${config.playerName}（${config.maxPlayers}人設定）`;
 
   if (dbInstance && config.roomCode) {
-    // タブ閉じ・切断時に disconnectedPlayers に自分を記録する設定
     disconnectRef = ref(dbInstance, `rooms/${config.roomCode}/gameState/disconnectedPlayers/${config.playerName}`);
     onDisconnect(disconnectRef).set(true).catch((err) => console.error("onDisconnect error:", err));
 
@@ -693,6 +691,7 @@ export async function mountGameScreen(config) {
 }
 
 els.returnLobbyBtn.addEventListener("click", () => {
+  if (!isGameFinished) return;
   clearResetTimer();
   clearAutoPassTimer();
   if (disconnectRef) {
