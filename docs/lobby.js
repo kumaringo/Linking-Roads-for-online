@@ -43,7 +43,7 @@ const els = {
 };
 
 let currentUser = null, savedAccountName = "", currentRoomCode = null, activePlayerName = null;
-let isInGame = false, gameStartTimerId = null, unsubscribeRoom = null, authInitialized = false;
+let isInGame = false, startingRoomCode = null, gameStartTimerId = null, unsubscribeRoom = null, authInitialized = false;
 
 const roomRef = (code) => ref(db, `rooms/${code}`);
 const detachRoomListener = () => { if (unsubscribeRoom) { unsubscribeRoom(); unsubscribeRoom = null; } };
@@ -68,6 +68,7 @@ function setScreen(screenName) {
 
 function showLobbyStep(stepName) {
   isInGame = false;
+  startingRoomCode = null;
   if (!currentUser) {
     setScreen("auth");
     return;
@@ -161,7 +162,7 @@ function attachRoomListener(roomCode) {
   detachRoomListener();
   unsubscribeRoom = onValue(roomRef(roomCode), async (snapshot) => {
     if (!currentRoomCode || currentRoomCode !== roomCode) return;
-    if (!snapshot.exists()) { clearTimeout(gameStartTimerId); gameStartTimerId = null; currentRoomCode = null; isInGame = false; showLobbyStep("login"); return; }
+    if (!snapshot.exists()) { clearTimeout(gameStartTimerId); gameStartTimerId = null; currentRoomCode = null; isInGame = false; startingRoomCode = null; showLobbyStep("login"); return; }
     const room = normalizeRoom(snapshot.val(), roomCode);
     if (!room) return;
     if (room.disconnectedSet.size > 0 && room.players.length !== room.rawPlayersCount) { await pruneDisconnectedPlayersFromRoom(roomCode, room); return; }
@@ -172,6 +173,7 @@ function attachRoomListener(roomCode) {
 async function enterGameForEveryone(roomCode, room, playerName) {
   if (isInGame || !currentUser) return;
   isInGame = true;
+  startingRoomCode = roomCode;
   setScreen("game");
   const lobbyNames = room.players.map((p) => p.name);
   let turnOrder = room.turnOrder;
@@ -199,12 +201,45 @@ async function enterGameForEveryone(roomCode, room, playerName) {
         }
       } catch (err) { console.error(err); }
       isInGame = false;
+      startingRoomCode = null;
       if (!shouldShowWaiting) { currentRoomCode = null; showLobbyStep("login"); return; }
       const snapAfter = await get(roomRef(roomCode));
       if (snapAfter.exists()) { renderWaitingRoom(normalizeRoom(snapAfter.val(), roomCode)); showLobbyStep("waiting"); }
       else { currentRoomCode = null; showLobbyStep("login"); }
     }
   });
+}
+
+async function tryStartRoomGame(roomCode, room) {
+  if (!room || isInGame || startingRoomCode === roomCode || !currentUser) return;
+  if (!areAllPlayersReady(room) && !room.started) return;
+
+  startingRoomCode = roomCode;
+  try {
+    const snap = await get(roomRef(roomCode));
+    const latest = snap.exists() ? normalizeRoom(snap.val(), roomCode) : room;
+    if (!latest || isInGame) return;
+    if (!areAllPlayersReady(latest) && !latest.started) return;
+
+    const lobbyNames = latest.players.map((p) => p.name);
+    let turnOrder = latest.turnOrder;
+    if (!Array.isArray(turnOrder) || turnOrder.length !== lobbyNames.length || lobbyNames.some((n) => !turnOrder.includes(n))) {
+      turnOrder = shuffleNames(lobbyNames);
+    }
+
+    await update(roomRef(roomCode), {
+      started: true,
+      turnOrder,
+      activeGamePlayers: latest.activeGamePlayers.length > 0 ? latest.activeGamePlayers : lobbyNames
+    });
+
+    const currentName = activePlayerName || savedAccountName || getGoogleDefaultName(currentUser) || "Player";
+    await enterGameForEveryone(roomCode, { ...latest, turnOrder, started: true }, currentName);
+  } catch (err) {
+    console.error("Failed to start game:", err);
+  } finally {
+    if (!isInGame) startingRoomCode = null;
+  }
 }
 
 function renderWaitingRoom(room) {
@@ -235,24 +270,19 @@ function renderWaitingRoom(room) {
   else if (!isFull) els.waitingReadyStatus.textContent = `現在 ${room.players.length}/${maxPlayers}人（準備完了: ${readyCount}人 / 定員が集まり全員準備完了で自動開始）`;
   else if (allReady) els.waitingReadyStatus.textContent = `全員の準備が完了しました（${readyCount}/${maxPlayers}人）。ゲームを開始します...`;
   else els.waitingReadyStatus.textContent = `定員達成（${room.players.length}/${maxPlayers}人）/ 準備完了: ${readyCount}/${maxPlayers}人（全員が押すと自動開始）`;
-  if (allReady && !isInGame && !room.started && room.activeGamePlayers.length === 0) {
+
+  if ((allReady || room.started) && !isInGame && startingRoomCode !== roomCode) {
     clearTimeout(gameStartTimerId);
-    gameStartTimerId = setTimeout(async () => {
-      try {
-        const snap = await get(roomRef(roomCode));
-        if (!snap.exists()) return;
-        const latest = normalizeRoom(snap.val(), roomCode);
-        if (!latest || !areAllPlayersReady(latest) || isInGame || latest.started || latest.activeGamePlayers.length > 0) return;
-        await enterGameForEveryone(roomCode, latest, activePlayerName || savedAccountName || getGoogleDefaultName(currentUser) || "Player");
-      } catch (err) { console.error(err); }
-    }, 250);
+    gameStartTimerId = setTimeout(() => {
+      tryStartRoomGame(roomCode, room);
+    }, 150);
   }
 }
 
 async function leaveCurrentRoom() {
   clearTimeout(gameStartTimerId); gameStartTimerId = null;
   const targetCode = currentRoomCode, targetName = activePlayerName, targetUid = currentUser?.uid || "";
-  currentRoomCode = null; activePlayerName = null; isInGame = false; detachRoomListener();
+  currentRoomCode = null; activePlayerName = null; isInGame = false; startingRoomCode = null; detachRoomListener();
   if (targetCode && (targetUid || targetName)) {
     try {
       const snap = await get(roomRef(targetCode));
@@ -364,10 +394,31 @@ els.toggleReadyBtn.addEventListener("click", async () => {
     const snap = await get(roomRef(currentRoomCode));
     const room = snap.exists() ? normalizeRoom(snap.val(), currentRoomCode) : null;
     if (!room || room.started || room.gameState || room.activeGamePlayers.length > 0) return;
-    const nextPlayers = room.players.map((p) => ((p.uid && p.uid === currentUser.uid) || p.name === activePlayerName ? { ...p, uid: currentUser.uid, ready: !p.ready } : p));
-    const nextStarted = areAllPlayersReady({ ...room, players: nextPlayers });
-    await update(roomRef(currentRoomCode), { players: nextPlayers, started: nextStarted });
-    renderWaitingRoom({ ...room, players: nextPlayers, started: nextStarted });
+
+    const nextPlayers = room.players.map((p) =>
+      (p.uid && p.uid === currentUser.uid) || p.name === activePlayerName
+        ? { ...p, uid: currentUser.uid, ready: !p.ready }
+        : p
+    );
+    const nextRoom = { ...room, players: nextPlayers };
+    const allReady = areAllPlayersReady(nextRoom);
+
+    let turnOrder = room.turnOrder;
+    if (allReady && (!Array.isArray(turnOrder) || turnOrder.length !== nextPlayers.length)) {
+      turnOrder = shuffleNames(nextPlayers.map((p) => p.name));
+    }
+
+    await update(roomRef(currentRoomCode), {
+      players: nextPlayers,
+      started: allReady,
+      turnOrder
+    });
+
+    const updatedRoom = { ...nextRoom, started: allReady, turnOrder };
+    renderWaitingRoom(updatedRoom);
+    if (allReady) {
+      await tryStartRoomGame(currentRoomCode, updatedRoom);
+    }
   } catch (err) { console.error(err); }
 });
 
