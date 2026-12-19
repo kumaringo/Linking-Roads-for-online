@@ -81,16 +81,49 @@ function normalizePlayersList(rawPlayers) {
     }));
 }
 
+function getDisconnectedNames(rawGameState) {
+  const disc = rawGameState?.disconnectedPlayers;
+  if (!disc || typeof disc !== "object") return new Set();
+  return new Set(
+    Object.entries(disc)
+      .filter(([, flag]) => Boolean(flag))
+      .map(([name]) => name)
+  );
+}
+
 function normalizeRoom(rawRoom, fallbackCode = "") {
   if (!rawRoom || typeof rawRoom !== "object") return null;
+  const disconnectedSet = getDisconnectedNames(rawRoom.gameState);
+  const players = normalizePlayersList(rawRoom.players).filter((p) => !disconnectedSet.has(p.name));
   return {
     code: rawRoom.code || fallbackCode,
     maxPlayers: Number(rawRoom.maxPlayers) || 0,
     started: Boolean(rawRoom.started),
     gameState: rawRoom.gameState || null,
-    players: normalizePlayersList(rawRoom.players),
+    players,
+    rawPlayersCount: normalizePlayersList(rawRoom.players).length,
+    disconnectedSet,
     createdAt: rawRoom.createdAt || Date.now()
   };
+}
+
+async function pruneDisconnectedPlayersFromRoom(roomCode, room) {
+  if (!roomCode || !room) return;
+  if (room.disconnectedSet.size === 0 || room.players.length === room.rawPlayersCount) return;
+
+  try {
+    if (room.players.length === 0) {
+      await remove(roomRef(roomCode));
+      return;
+    }
+    const resetPlayers = room.players.map((p) => ({ ...p, ready: false }));
+    await update(roomRef(roomCode), {
+      players: resetPlayers,
+      started: false
+    });
+  } catch (err) {
+    console.error("Failed to prune disconnected players:", err);
+  }
 }
 
 function detachRoomListener() {
@@ -102,7 +135,7 @@ function detachRoomListener() {
 
 function attachRoomListener(roomCode) {
   detachRoomListener();
-  unsubscribeRoom = onValue(roomRef(roomCode), (snapshot) => {
+  unsubscribeRoom = onValue(roomRef(roomCode), async (snapshot) => {
     if (!currentRoomCode || currentRoomCode !== roomCode) return;
 
     if (!snapshot.exists()) {
@@ -118,6 +151,11 @@ function attachRoomListener(roomCode) {
 
     const room = normalizeRoom(snapshot.val(), roomCode);
     if (!room) return;
+
+    if (room.disconnectedSet.size > 0 && room.players.length !== room.rawPlayersCount) {
+      await pruneDisconnectedPlayersFromRoom(roomCode, room);
+      return;
+    }
 
     if (!isInGame) {
       renderWaitingRoom(room);
@@ -191,15 +229,19 @@ function enterGameForEveryone(roomCode, room, playerName) {
         const snap = await get(roomRef(roomCode));
         if (snap.exists()) {
           const latest = normalizeRoom(snap.val(), roomCode);
-          const resetPlayers = (latest ? latest.players : room.players).map((p) => ({
+          const remainingPlayers = (latest ? latest.players : room.players).map((p) => ({
             ...p,
             ready: false
           }));
-          await update(roomRef(roomCode), {
-            started: false,
-            gameState: null,
-            players: resetPlayers
-          });
+          if (remainingPlayers.length === 0) {
+            await remove(roomRef(roomCode));
+          } else {
+            await update(roomRef(roomCode), {
+              started: false,
+              gameState: null,
+              players: remainingPlayers
+            });
+          }
         }
       } catch (err) {
         console.error("Failed to reset room on return to lobby:", err);
@@ -209,8 +251,11 @@ function enterGameForEveryone(roomCode, room, playerName) {
       const snapAfter = await get(roomRef(roomCode));
       if (snapAfter.exists()) {
         renderWaitingRoom(normalizeRoom(snapAfter.val(), roomCode));
+        showLobbyStep("waiting");
+      } else {
+        currentRoomCode = null;
+        showLobbyStep("login");
       }
-      showLobbyStep("waiting");
     }
   });
 }
@@ -232,7 +277,6 @@ function renderWaitingRoom(room) {
   const me = room.players.find((p) => p.name === activePlayerName);
   const myReady = Boolean(me && me.ready);
 
-  // 1人の状態でも準備完了ボタンを押せるようにする
   els.toggleReadyBtn.disabled = false;
   els.toggleReadyBtn.textContent = myReady ? "準備完了（解除する）" : "準備完了";
   els.toggleReadyBtn.classList.toggle("ready-active", myReady);
@@ -396,7 +440,6 @@ els.confirmJoinBtn.addEventListener("click", async () => {
         els.joinError.textContent = `このルームは満員（${targetRoom.maxPlayers}人）です。`;
         return;
       }
-      // すでに入室している人の ready 状態は維持する
       nextPlayers = [
         ...targetRoom.players,
         { name: playerName, ready: false }
@@ -472,7 +515,6 @@ els.toggleReadyBtn.addEventListener("click", async () => {
     const room = normalizeRoom(snap.val(), currentRoomCode);
     if (!room) return;
 
-    // 1人でも準備完了を切り替え可能
     const nextPlayers = room.players.map((p) =>
       p.name === activePlayerName ? { ...p, ready: !p.ready } : p
     );
@@ -495,3 +537,4 @@ els.exitWaitingBtn.addEventListener("click", () => {
 });
 
 initLoginScreen();
+```[cite: 18]
