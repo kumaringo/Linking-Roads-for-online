@@ -1,4 +1,5 @@
 import { COLOR_MAP, rotateCardCode } from "./card.js";
+import { hasBlackEdge } from "./game-rules.js";
 
 export const BASE_TILE_SIZE = 56;
 export const BASE_TILE_GAP = 4;
@@ -166,7 +167,8 @@ export function renderBoardView(els, state, callbacks) {
     lastPlacedCell,
     isGameFinished,
     rankings,
-    finishReason
+    finishReason,
+    myHandCount = 0
   } = state;
 
   const tileSize = BASE_TILE_SIZE * boardScale;
@@ -175,7 +177,6 @@ export function renderBoardView(els, state, callbacks) {
   els.boardWorldEl.style.transform = `translate(${boardPanX}px, ${boardPanY}px)`;
   els.boardWorldEl.innerHTML = "";
 
-  // ビューポートの表示範囲に合わせて無限にグリッドを描画する計算
   const vpRect = els.boardViewportEl.getBoundingClientRect();
   const halfW = vpRect.width > 0 ? vpRect.width / 2 : 450;
   const halfH = vpRect.height > 0 ? vpRect.height / 2 : 300;
@@ -264,6 +265,9 @@ export function renderBoardView(els, state, callbacks) {
     els.pendingPopoverEl.style.display = "flex";
     els.pendingPopoverEl.innerHTML = "";
 
+    const isBlackFinishBlocked = myHandCount === 1 && hasBlackEdge(pendingPlacement.card);
+    const canConfirm = Boolean(pendingPlacement.isValidConnection && !isBlackFinishBlocked);
+
     const grid = document.createElement("div");
     grid.className = "pending-btn-grid";
 
@@ -271,10 +275,10 @@ export function renderBoardView(els, state, callbacks) {
       { label: "右回転", bg: "#1e293b", border: "#94a3b8", disabled: false, onClick: () => callbacks.onRotatePending(1) },
       { label: "左回転", bg: "#1e293b", border: "#94a3b8", disabled: false, onClick: () => callbacks.onRotatePending(-1) },
       {
-        label: "決定",
-        bg: pendingPlacement.isValidConnection ? "#15803d" : "#334155",
-        border: pendingPlacement.isValidConnection ? "#4ade80" : "#475569",
-        disabled: !pendingPlacement.isValidConnection,
+        label: isBlackFinishBlocked ? "スペシャルを含むカードではあがれません" : "決定",
+        bg: canConfirm ? "#15803d" : "#334155",
+        border: canConfirm ? "#4ade80" : "#475569",
+        disabled: !canConfirm,
         onClick: callbacks.onConfirmPending
       },
       { label: "戻る", bg: "#7f1d1d", border: "#f87171", disabled: false, onClick: callbacks.onCancelPending }
@@ -287,6 +291,9 @@ export function renderBoardView(els, state, callbacks) {
       btn.disabled = b.disabled;
       btn.style.background = b.bg;
       btn.style.borderColor = b.border;
+      if (b.label === "スペシャルを含むカードではあがれません") {
+        btn.style.gridColumn = "1 / -1";
+      }
       btn.addEventListener("click", b.onClick);
       grid.appendChild(btn);
     });
@@ -294,8 +301,10 @@ export function renderBoardView(els, state, callbacks) {
     els.pendingPopoverEl.appendChild(grid);
 
     const reasonEl = document.createElement("div");
-    reasonEl.className = `pending-reason ${pendingPlacement.isValidConnection ? "ok" : "ng"}`;
-    reasonEl.textContent = pendingPlacement.reason || "";
+    reasonEl.className = `pending-reason ${canConfirm ? "ok" : "ng"}`;
+    reasonEl.textContent = isBlackFinishBlocked
+      ? "スペシャルを含むカードではあがれません（ドローして手札を増やしてください）"
+      : pendingPlacement.reason || "";
     els.pendingPopoverEl.appendChild(reasonEl);
   } else {
     els.pendingPopoverEl.style.display = "none";
@@ -381,6 +390,9 @@ export function renderSideAndHandView(els, state, callbacks) {
         els.sideActionPanelEl.appendChild(clearBtn);
       }
     } else if (canAct) {
+      const isBlackFinishOnPending =
+        pendingPlacement && myHand.length === 1 && hasBlackEdge(pendingPlacement.card);
+
       if (selectedHandCard && !pendingPlacement) {
         const rotRow = document.createElement("div");
         rotRow.className = "side-rot-row";
@@ -436,11 +448,20 @@ export function renderSideAndHandView(els, state, callbacks) {
         els.sideActionPanelEl.appendChild(pHint);
       } else if (!hasDrawnThisTurn) {
         mainBtn.textContent = `ドロー (${deckCount})`;
-        mainBtn.disabled = deckCount <= 0 || Boolean(pendingPlacement);
-        mainBtn.style.background = deckCount > 0 && !pendingPlacement ? "#0284c7" : "#334155";
-        mainBtn.style.borderColor = deckCount > 0 && !pendingPlacement ? "#38bdf8" : "#475569";
+        const canDrawNow = deckCount > 0 && (!pendingPlacement || isBlackFinishOnPending);
+        mainBtn.disabled = !canDrawNow;
+        mainBtn.style.background = canDrawNow ? "#0284c7" : "#334155";
+        mainBtn.style.borderColor = canDrawNow ? "#38bdf8" : "#475569";
         mainBtn.addEventListener("click", callbacks.onDrawCard);
         els.sideActionPanelEl.appendChild(mainBtn);
+
+        if (isBlackFinishOnPending) {
+          const bHint = document.createElement("div");
+          bHint.className = "side-sub-hint";
+          bHint.style.color = "#fde68a";
+          bHint.textContent = "ドローして手札を増やせます";
+          els.sideActionPanelEl.appendChild(bHint);
+        }
       } else {
         mainBtn.textContent = "パス";
         mainBtn.disabled = Boolean(pendingPlacement);

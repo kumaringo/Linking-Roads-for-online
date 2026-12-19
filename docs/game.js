@@ -120,7 +120,6 @@ function isMyTurn() {
   );
 }
 
-// 離脱処理の同期を重複なく実行する担当（生存中の最初のプレイヤー）
 function isAutoHandler() {
   const players = getAllPlayers();
   const firstAlive = players.find((p) => !isDisconnected(p));
@@ -156,7 +155,6 @@ function deserializeCard(card) {
   };
 }
 
-// 順位リストを構築（離脱したプレイヤーは1人目・2人目問わず全員最下位）
 function buildRankings(orderedWinners = [], activeRemaining = []) {
   const players = getAllPlayers();
   const lastRank = players.length;
@@ -182,7 +180,6 @@ function buildRankings(orderedWinners = [], activeRemaining = []) {
     }
   });
 
-  // 離脱したプレイヤーは全員最下位として末尾に追加
   players.forEach((name) => {
     if (isDisconnected(name)) {
       result.push({
@@ -249,13 +246,11 @@ function finalizeOnDeckEmpty(reasonText) {
   selectedHandCard = null;
 }
 
-// 離脱者発生時の即時チェック（手番スキップ・ペナルティ継承・残り1人終了）
 function handleDisconnectedPlayersCheck() {
   if (!sessionState || isGameFinished || !isAutoHandler()) return;
   const players = getAllPlayers();
   const activePlaying = players.filter((p) => !isDisconnected(p) && !finishedOrder.includes(p));
 
-  // 生存している未上がりプレイヤーが1人以下になったら即時終了
   if (activePlaying.length <= 1) {
     rankings = buildRankings(
       finishedOrder.filter((p) => !isDisconnected(p)),
@@ -272,7 +267,6 @@ function handleDisconnectedPlayersCheck() {
     return;
   }
 
-  // リセット選択対象者が離脱した場合は次の生存プレイヤーに委譲
   if (resetPhase === "selecting_card" && resetTargetPlayer && isDisconnected(resetTargetPlayer)) {
     const nextIdx = findNextAliveIndex(players.indexOf(resetTargetPlayer));
     resetTargetPlayer = players[nextIdx];
@@ -284,7 +278,6 @@ function handleDisconnectedPlayersCheck() {
     return;
   }
 
-  // 現在の手番が離脱者なら、ペナルティを維持したまま次の生存プレイヤーへスキップ
   const currentActive = getActivePlayerName();
   if (isDisconnected(currentActive)) {
     boardResetNotice = `${currentActive} は退出したため最下位となり、次のプレイヤーへ手番が移ります。`;
@@ -475,7 +468,7 @@ const viewCallbacks = {
     const { gx, gy, card, rotation } = pendingPlacement;
     if (hand.length === 1 && hasBlackEdge(card)) {
       pendingPlacement.isValidConnection = false;
-      pendingPlacement.reason = "黒を含むカードでは上がれません";
+      pendingPlacement.reason = "スペシャルを含むカードではあがれません";
       requestRender();
       return;
     }
@@ -539,7 +532,14 @@ const viewCallbacks = {
     advanceTurn(card.num > 0 ? pendingPenaltyCount + card.num : 0);
   },
   onDrawCard: () => {
-    if (!isMyTurn() || hasDrawnThisTurn || pendingPlacement || pendingPenaltyCount > 0 || resetPhase !== "none") return;
+    if (!isMyTurn() || hasDrawnThisTurn || pendingPenaltyCount > 0 || resetPhase !== "none") return;
+    const isBlackFinishOnPending =
+      pendingPlacement && getViewerHand().length === 1 && hasBlackEdge(pendingPlacement.card);
+    if (pendingPlacement && !isBlackFinishOnPending) return;
+
+    pendingPlacement = null;
+    dragState = null;
+
     const viewer = getViewerName();
     const drewLast = sharedDeck.length === 1;
     if (sharedDeck.length > 0) {
@@ -578,7 +578,7 @@ const viewCallbacks = {
     const chosen = hand.find((c) => c.uid === selectedResetCardUid);
     if (!chosen) return;
     if (hand.length === 1 && hasBlackEdge(chosen)) {
-      boardResetNotice = "黒を含むカードでは上がれません。別のカードを選択してください。";
+      boardResetNotice = "スペシャルを含むカードではあがれません。別のカードを選択してください。";
       persistSharedGameState();
       requestRender();
       return;
@@ -650,7 +650,7 @@ function renderAll() {
   }
 
   renderOtherPlayersView(els.otherPlayersEl, { viewerName, maxPlayers: sessionState.maxPlayers, players: getAllPlayers(), handsByPlayer, finishedOrder });
-  renderBoardView(els, { boardCells, boardPanX, boardPanY, boardScale, validSpotKeys, dragState, pendingPlacement, lastPlacedCell, isGameFinished, rankings, finishReason }, viewCallbacks);
+  renderBoardView(els, { boardCells, boardPanX, boardPanY, boardScale, validSpotKeys, dragState, pendingPlacement, lastPlacedCell, isGameFinished, rankings, finishReason, myHandCount: myHand.length }, viewCallbacks);
   renderSideAndHandView(els, { viewerName, activePlayerName, canAct, myHand, resetPhase, resetTargetPlayer, selectedResetCardUid, selectedHandCard, pendingPlacement, pendingPenaltyCount, hasDrawnThisTurn, deckCount: sharedDeck.length, dragState, isGameFinished }, viewCallbacks);
 }
 
