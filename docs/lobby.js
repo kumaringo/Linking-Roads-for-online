@@ -52,8 +52,7 @@ const els = {
   waitingReadyStatus: document.getElementById("waiting-ready-status"),
   waitingPlayerList: document.getElementById("waiting-player-list"),
   toggleReadyBtn: document.getElementById("toggle-ready-btn"),
-  exitWaitingBtn: document.getElementById("exit-waiting-btn"),
-  exitGameBtn: document.getElementById("exit-game-btn")
+  exitWaitingBtn: document.getElementById("exit-waiting-btn")
 };
 
 let currentRoomCode = null;
@@ -148,6 +147,7 @@ function getValidatedName() {
 
 function showLobbyStep(stepName) {
   isInGame = false;
+  document.body.classList.remove("in-game");
   els.gameScreen.classList.remove("active");
   els.lobbyScreen.classList.add("active");
 
@@ -174,6 +174,7 @@ function enterGameForEveryone(roomCode, room, playerName) {
   if (isInGame) return;
   isInGame = true;
 
+  document.body.classList.add("in-game");
   els.lobbyScreen.classList.remove("active");
   els.gameScreen.classList.add("active");
 
@@ -231,12 +232,9 @@ function renderWaitingRoom(room) {
   const me = room.players.find((p) => p.name === activePlayerName);
   const myReady = Boolean(me && me.ready);
 
-  els.toggleReadyBtn.disabled = !isFull;
-  els.toggleReadyBtn.textContent = !isFull
-    ? `定員待ち（${room.players.length}/${maxPlayers}人）`
-    : myReady
-      ? "開始済み（解除する）"
-      : "開始";
+  // 1人の状態でも準備完了ボタンを押せるようにする
+  els.toggleReadyBtn.disabled = false;
+  els.toggleReadyBtn.textContent = myReady ? "準備完了（解除する）" : "準備完了";
   els.toggleReadyBtn.classList.toggle("ready-active", myReady);
 
   let readyCount = 0;
@@ -250,7 +248,7 @@ function renderWaitingRoom(room) {
 
     const badge = document.createElement("span");
     badge.className = `ready-badge ${player.ready ? "ok" : "waiting"}`;
-    badge.textContent = player.ready ? "開始OK" : "未押下";
+    badge.textContent = player.ready ? "準備OK" : "準備中";
 
     li.appendChild(nameSpan);
     li.appendChild(badge);
@@ -259,11 +257,11 @@ function renderWaitingRoom(room) {
 
   const allReady = areAllPlayersReady(room);
   if (!isFull) {
-    els.waitingReadyStatus.textContent = `設定人数（${maxPlayers}人）が集まると開始を押せます（現在 ${room.players.length}/${maxPlayers}人）`;
+    els.waitingReadyStatus.textContent = `現在 ${room.players.length}/${maxPlayers}人（準備完了: ${readyCount}人 / 定員が集まり全員準備完了で自動開始）`;
   } else if (allReady) {
-    els.waitingReadyStatus.textContent = `設定人数が揃い、全員が開始を押しました（${readyCount}/${maxPlayers}人）。ゲームを開始します...`;
+    els.waitingReadyStatus.textContent = `全員の準備が完了しました（${readyCount}/${maxPlayers}人）。ゲームを開始します...`;
   } else {
-    els.waitingReadyStatus.textContent = `定員達成（${room.players.length}/${maxPlayers}人）/ 開始押下: ${readyCount}/${maxPlayers}人（全員が押すと開始）`;
+    els.waitingReadyStatus.textContent = `定員達成（${room.players.length}/${maxPlayers}人）/ 準備完了: ${readyCount}/${maxPlayers}人（全員が押すと自動開始）`;
   }
 
   if (!room.started && allReady) {
@@ -398,8 +396,9 @@ els.confirmJoinBtn.addEventListener("click", async () => {
         els.joinError.textContent = `このルームは満員（${targetRoom.maxPlayers}人）です。`;
         return;
       }
+      // すでに入室している人の ready 状態は維持する
       nextPlayers = [
-        ...targetRoom.players.map((p) => ({ ...p, ready: false })),
+        ...targetRoom.players,
         { name: playerName, ready: false }
       ];
       await update(roomRef(normalizedCode), {
@@ -471,8 +470,9 @@ els.toggleReadyBtn.addEventListener("click", async () => {
     const snap = await get(roomRef(currentRoomCode));
     if (!snap.exists()) return;
     const room = normalizeRoom(snap.val(), currentRoomCode);
-    if (!room || !hasRequiredPlayerCount(room)) return;
+    if (!room) return;
 
+    // 1人でも準備完了を切り替え可能
     const nextPlayers = room.players.map((p) =>
       p.name === activePlayerName ? { ...p, ready: !p.ready } : p
     );
@@ -491,10 +491,6 @@ els.toggleReadyBtn.addEventListener("click", async () => {
 });
 
 els.exitWaitingBtn.addEventListener("click", () => {
-  leaveCurrentRoom();
-});
-
-els.exitGameBtn.addEventListener("click", () => {
   leaveCurrentRoom();
 });
 

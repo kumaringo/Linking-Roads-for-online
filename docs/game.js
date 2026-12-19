@@ -1,4 +1,10 @@
-import { ref, get, update, onValue } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
+import {
+  ref,
+  get,
+  update,
+  onValue,
+  onDisconnect
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 import {
   INITIAL_HAND_SIZE,
   cellKey,
@@ -38,6 +44,7 @@ let exitCallback = null;
 let sessionState = null;
 let dbInstance = null;
 let unsubscribeGameState = null;
+let disconnectRef = null;
 
 let sharedDeck = [];
 let handsByPlayer = {};
@@ -57,7 +64,9 @@ let finishReason = "";
 let resetPhase = "none";
 let resetTargetPlayer = null;
 let selectedResetCardUid = null;
+let disconnectedPlayers = {};
 let resetTimerId = null;
+let autoPassTimerId = null;
 
 let selectedHandCard = null;
 let boardPanX = 0;
@@ -74,6 +83,13 @@ function clearResetTimer() {
   if (resetTimerId) {
     clearTimeout(resetTimerId);
     resetTimerId = null;
+  }
+}
+
+function clearAutoPassTimer() {
+  if (autoPassTimerId) {
+    clearTimeout(autoPassTimerId);
+    autoPassTimerId = null;
   }
 }
 
@@ -100,6 +116,13 @@ function getViewerHand() {
 
 function isMyTurn() {
   return Boolean(sessionState && !isGameFinished && getActivePlayerName() === getViewerName());
+}
+
+// 離脱したプレイヤーの自動処理を担当する「生きている最初のプレイヤー」かを判定（二重実行防止）
+function isAutoHandler() {
+  const players = getAllPlayers();
+  const firstAlive = players.find((p) => !disconnectedPlayers[p]);
+  return Boolean(firstAlive && firstAlive === getViewerName());
 }
 
 function evaluateConnection(gx, gy, card, rotation) {
@@ -161,8 +184,104 @@ function persistSharedGameState() {
     finishReason: finishReason || "",
     resetPhase,
     resetTargetPlayer: resetTargetPlayer || "",
-    selectedResetCardUid: selectedResetCardUid || ""
+    selectedResetCardUid: selectedResetCardUid || "",
+    disconnectedPlayers
   }).catch((err) => console.error("Firebase sync error:", err));
+}
+
+function performPassForPlayer(targetName) {
+  const players = getAllPlayers();
+  const activeCount = Math.max(1, players.filter((n) => !finishedOrder.includes(n)).length);
+  if (consecutivePassCount === 0 || !firstPassPlayerName) firstPassPlayerName = targetName;
+  consecutivePassCount += 1;
+
+  if (consecutivePassCount >= activeCount) {
+    const firstIdx = players.indexOf(firstPassPlayerName);
+    boardCells = {};
+    lastPlacedCell = null;
+    boardPanX = 0;
+    boardPanY = 0;
+    boardScale = 1;
+    const drewLast = sharedDeck.length === 1;
+    if (sharedDeck.length > 0) {
+      boardCells[cellKey(0, 0)] = { gx: 0, gy: 0, card: { ...sharedDeck.shift(), rotation: 0 } };
+      lastPlacedCell = { gx: 0, gy: 0 };
+    }
+    if (firstIdx >= 0) currentTurnIndex = firstIdx;
+    consecutivePassCount = 0;
+    firstPassPlayerName = null;
+    hasDrawnThisTurn = false;
+    pendingPenaltyCount = 0;
+    boardResetNotice = `パスが1周したため盤面をリセットして山札から1枚配置しました。${players[currentTurnIndex]} から置いてください。`;
+    if (drewLast) finalizeOnDeckEmpty("最後の山札が引かれたため、手札が少ない順に順位を決定しました。");
+    persistSharedGameState();
+    requestRender();
+    return;
+  }
+  boardResetNotice = "";
+  advanceTurn(0);
+}
+
+// 離脱したプレイヤーの手番が回ってきたときに自動で「1枚引いてパス」を実行
+function checkAndScheduleAutoTurnForDisconnected() {
+  clearAutoPassTimer();
+  if (!sessionState || isGameFinished || !isAutoHandler()) return;
+
+  const activeName = getActivePlayerName();
+  if (!disconnectedPlayers[activeName]) return;
+
+  autoPassTimerId = setTimeout(() => {
+    autoPassTimerId = null;
+    if (!sessionState || isGameFinished || !isAutoHandler()) return;
+    const currentActive = getActivePlayerName();
+    if (!disconnectedPlayers[currentActive]) return;
+
+    // 盤面リセットのカード選択中だった場合は先頭カードを自動配置して進行
+    if (resetPhase === "selecting_card" && resetTargetPlayer === currentActive) {
+      const hand = handsByPlayer[currentActive] || [];
+      const pick = hand.find((c) => !(hand.length === 1 && hasBlackEdge(c))) || hand[0];
+      if (!pick) {
+        advanceTurn(0);
+        return;
+      }
+      const nextHand = hand.filter((c) => c.uid !== pick.uid);
+      handsByPlayer[currentActive] = nextHand;
+      boardCells = { [cellKey(0, 0)]: { gx: 0, gy: 0, card: { ...pick, rotation: 0 } } };
+      lastPlacedCell = { gx: 0, gy: 0 };
+      consecutivePassCount = 0;
+      firstPassPlayerName = null;
+      resetPhase = "none";
+      resetTargetPlayer = null;
+      selectedResetCardUid = null;
+      boardResetNotice = `${currentActive} は離脱中のため自動でカードを配置しました。`;
+      advanceTurn(pick.num > 0 ? pendingPenaltyCount + pick.num : 0);
+      return;
+    }
+
+    if (resetPhase !== "none") return;
+
+    // 1枚引く（ペナルティ中ならペナルティ分引く）
+    const hand = [...(handsByPlayer[currentActive] || [])];
+    const drawCount = pendingPenaltyCount > 0 ? Math.min(pendingPenaltyCount, sharedDeck.length) : sharedDeck.length > 0 ? 1 : 0;
+    let drewLast = false;
+    for (let i = 0; i < drawCount; i++) {
+      if (sharedDeck.length === 1) drewLast = true;
+      hand.push(sharedDeck.shift());
+    }
+    handsByPlayer[currentActive] = hand;
+    pendingPenaltyCount = 0;
+    hasDrawnThisTurn = true;
+
+    if (drewLast) {
+      finalizeOnDeckEmpty(`最後の山札を ${currentActive}（離脱中）が引いたため、手札が少ない順に順位を決定しました。`);
+      persistSharedGameState();
+      requestRender();
+      return;
+    }
+
+    // パスして次の人へ
+    performPassForPlayer(currentActive);
+  }, 600);
 }
 
 function applySnapshot(raw) {
@@ -205,6 +324,9 @@ function applySnapshot(raw) {
   resetPhase = raw.resetPhase || "none";
   resetTargetPlayer = raw.resetTargetPlayer || null;
   selectedResetCardUid = raw.selectedResetCardUid || null;
+  disconnectedPlayers = raw.disconnectedPlayers && typeof raw.disconnectedPlayers === "object" ? { ...raw.disconnectedPlayers } : {};
+
+  checkAndScheduleAutoTurnForDisconnected();
   requestRender();
 }
 
@@ -220,6 +342,7 @@ function finalizeOnDeckEmpty(reasonText) {
   isGameFinished = true;
   finishReason = reasonText;
   clearResetTimer();
+  clearAutoPassTimer();
   resetPhase = "none";
   pendingPlacement = null;
   selectedHandCard = null;
@@ -240,6 +363,7 @@ function advanceTurn(nextPenalty = 0) {
   selectedHandCard = null;
   dragState = null;
   persistSharedGameState();
+  checkAndScheduleAutoTurnForDisconnected();
   requestRender();
 }
 
@@ -412,37 +536,7 @@ const viewCallbacks = {
   },
   onPassTurn: () => {
     if (!isMyTurn() || !hasDrawnThisTurn || pendingPlacement || pendingPenaltyCount > 0 || resetPhase !== "none") return;
-    const viewer = getViewerName();
-    const players = getAllPlayers();
-    const activeCount = Math.max(1, players.filter((n) => !finishedOrder.includes(n)).length);
-    if (consecutivePassCount === 0 || !firstPassPlayerName) firstPassPlayerName = viewer;
-    consecutivePassCount += 1;
-
-    if (consecutivePassCount >= activeCount) {
-      const firstIdx = players.indexOf(firstPassPlayerName);
-      boardCells = {};
-      lastPlacedCell = null;
-      boardPanX = 0;
-      boardPanY = 0;
-      boardScale = 1;
-      const drewLast = sharedDeck.length === 1;
-      if (sharedDeck.length > 0) {
-        boardCells[cellKey(0, 0)] = { gx: 0, gy: 0, card: { ...sharedDeck.shift(), rotation: 0 } };
-        lastPlacedCell = { gx: 0, gy: 0 };
-      }
-      if (firstIdx >= 0) currentTurnIndex = firstIdx;
-      consecutivePassCount = 0;
-      firstPassPlayerName = null;
-      hasDrawnThisTurn = false;
-      pendingPenaltyCount = 0;
-      boardResetNotice = `パスが1周したため盤面をリセットして山札から1枚配置しました。${players[currentTurnIndex]} から置いてください。`;
-      if (drewLast) finalizeOnDeckEmpty("最後の山札が引かれたため、手札が少ない順に順位を決定しました。");
-      persistSharedGameState();
-      requestRender();
-      return;
-    }
-    boardResetNotice = "";
-    advanceTurn(0);
+    performPassForPlayer(getViewerName());
   },
   onConfirmResetCard: () => {
     if (isGameFinished || resetPhase !== "selecting_card" || !selectedResetCardUid) return;
@@ -514,9 +608,10 @@ function renderAll() {
     els.statusBannerEl.className = "status-banner notice";
   } else {
     const pText = pendingPenaltyCount > 0 ? ` / 累積ペナルティ: ${pendingPenaltyCount}枚` : "";
+    const discText = disconnectedPlayers[activePlayerName] ? "（離脱中・自動パス）" : "";
     els.statusBannerEl.textContent = isGameFinished
       ? `Room: ${sessionState.roomCode}（${sessionState.maxPlayers}人制） / ゲーム終了`
-      : `Room: ${sessionState.roomCode}（${sessionState.maxPlayers}人制） / 山札残り: ${sharedDeck.length}枚 / 手番: ${activePlayerName}${pText} / ズーム: ${Math.round(boardScale * 100)}%`;
+      : `Room: ${sessionState.roomCode}（${sessionState.maxPlayers}人制） / 山札残り: ${sharedDeck.length}枚 / 手番: ${activePlayerName}${discText}${pText} / ズーム: ${Math.round(boardScale * 100)}%`;
     els.statusBannerEl.className = "status-banner";
   }
 
@@ -540,6 +635,7 @@ export async function mountGameScreen(config) {
   exitCallback = config.onExitToLobby || null;
   if (typeof unsubscribeGameState === "function") unsubscribeGameState();
   clearResetTimer();
+  clearAutoPassTimer();
 
   boardPanX = 0;
   boardPanY = 0;
@@ -547,12 +643,17 @@ export async function mountGameScreen(config) {
   dragState = null;
   pendingPlacement = null;
   selectedHandCard = null;
+  disconnectedPlayers = {};
   inputController.reset();
 
   els.roomLabelEl.textContent = `ルーム: ${config.roomCode}`;
   els.playerLabelEl.textContent = ` / プレイヤー: ${config.playerName}（${config.maxPlayers}人設定）`;
 
   if (dbInstance && config.roomCode) {
+    // タブ閉じ・切断時に disconnectedPlayers に自分を記録する設定
+    disconnectRef = ref(dbInstance, `rooms/${config.roomCode}/gameState/disconnectedPlayers/${config.playerName}`);
+    onDisconnect(disconnectRef).set(true).catch((err) => console.error("onDisconnect error:", err));
+
     const targetRef = ref(dbInstance, `rooms/${config.roomCode}/gameState`);
     const snap = await get(targetRef);
     if (snap.exists()) {
@@ -578,6 +679,7 @@ export async function mountGameScreen(config) {
       resetPhase = "none";
       resetTargetPlayer = null;
       selectedResetCardUid = null;
+      disconnectedPlayers = {};
       persistSharedGameState();
     }
     unsubscribeGameState = onValue(targetRef, (s) => {
@@ -592,6 +694,11 @@ export async function mountGameScreen(config) {
 
 els.returnLobbyBtn.addEventListener("click", () => {
   clearResetTimer();
+  clearAutoPassTimer();
+  if (disconnectRef) {
+    onDisconnect(disconnectRef).cancel().catch(() => {});
+    disconnectRef = null;
+  }
   if (typeof unsubscribeGameState === "function") {
     unsubscribeGameState();
     unsubscribeGameState = null;
