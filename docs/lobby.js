@@ -8,6 +8,13 @@ import {
   remove,
   onValue
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import { mountGameScreen } from "./game.js";
 
 const firebaseConfig = {
@@ -22,6 +29,8 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 const db = getDatabase(app);
+const auth = getAuth(app);
+const googleProvider = new GoogleAuthProvider();
 
 const els = {
   lobbyScreen: document.getElementById("lobby-screen"),
@@ -31,6 +40,14 @@ const els = {
   stepJoin: document.getElementById("step-join-room"),
   stepSettings: document.getElementById("step-room-settings"),
   stepWaiting: document.getElementById("step-waiting-room"),
+
+  googleLoginBtn: document.getElementById("google-login-btn"),
+  googleLogoutBtn: document.getElementById("google-logout-btn"),
+
+  accountUidInfo: document.getElementById("account-uid-info"),
+  accountDisplayNameInput: document.getElementById("account-display-name-input"),
+  saveAccountNameBtn: document.getElementById("save-account-name-btn"),
+  accountSaveStatus: document.getElementById("account-save-status"),
 
   nameInput: document.getElementById("player-name-input"),
   cacheStatus: document.getElementById("cache-status"),
@@ -55,19 +72,25 @@ const els = {
   exitWaitingBtn: document.getElementById("exit-waiting-btn")
 };
 
+let currentUser = null;
+let savedAccountName = "";
 let currentRoomCode = null;
 let activePlayerName = null;
 let isInGame = false;
 let gameStartTimerId = null;
 let unsubscribeRoom = null;
 
-function generateRandomPlayerName() {
-  const num = String(Math.floor(100 + Math.random() * 900));
-  return `Player_${num}`;
-}
-
 function roomRef(code) {
   return ref(db, `rooms/${code}`);
+}
+
+function userRef(uid) {
+  return ref(db, `users/${uid}`);
+}
+
+function getGoogleDefaultName(user) {
+  if (!user) return "";
+  return (user.displayName || user.email?.split("@")[0] || `User_${user.uid.slice(0, 6)}`).trim();
 }
 
 function normalizePlayersList(rawPlayers) {
@@ -76,6 +99,7 @@ function normalizePlayersList(rawPlayers) {
   return arr
     .filter((p) => p && typeof p.name === "string")
     .map((p) => ({
+      uid: typeof p.uid === "string" ? p.uid : "",
       name: p.name,
       ready: Boolean(p.ready)
     }));
@@ -116,6 +140,27 @@ function normalizeRoom(rawRoom, fallbackCode = "") {
     disconnectedSet,
     createdAt: rawRoom.createdAt || Date.now()
   };
+}
+
+async function loadOrSyncUserProfile(user, customName = "") {
+  if (!user) return "";
+  const snap = await get(userRef(user.uid));
+  const existing = snap.exists() ? snap.val() : null;
+  const existingName = typeof existing?.displayName === "string" ? existing.displayName.trim() : "";
+  const googleName = getGoogleDefaultName(user);
+  const displayName = (customName || existingName || googleName).trim();
+
+  await update(userRef(user.uid), {
+    uid: user.uid,
+    googleDisplayName: googleName,
+    displayName,
+    email: user.email || "",
+    photoURL: user.photoURL || "",
+    lastLoginAt: Date.now()
+  });
+
+  savedAccountName = displayName;
+  return displayName;
 }
 
 async function pruneDisconnectedPlayersFromRoom(roomCode, room) {
@@ -189,13 +234,21 @@ function generateFourDigitCode(existingRoomsObj = {}) {
   return code;
 }
 
-function getValidatedName() {
-  let name = els.nameInput.value.trim();
-  if (!name) {
-    name = generateRandomPlayerName();
-    els.nameInput.value = name;
+function requireSignedInUser() {
+  if (!currentUser) {
+    els.lobbyError.textContent = "先にGoogleアカウントでログインしてください。";
+    return null;
   }
   els.lobbyError.textContent = "";
+  return currentUser;
+}
+
+function getValidatedName() {
+  const user = requireSignedInUser();
+  if (!user) return "";
+  const typed = els.nameInput.value.trim();
+  const name = typed || savedAccountName || getGoogleDefaultName(user);
+  els.nameInput.value = name;
   return name;
 }
 
@@ -218,14 +271,12 @@ function hasRequiredPlayerCount(room) {
 }
 
 function areAllPlayersReady(room) {
-  if (!hasRequiredPlayerCount(room)) {
-    return false;
-  }
+  if (!hasRequiredPlayerCount(room)) return false;
   return room.players.every((p) => Boolean(p.ready));
 }
 
 async function enterGameForEveryone(roomCode, room, playerName) {
-  if (isInGame) return;
+  if (isInGame || !currentUser) return;
   isInGame = true;
 
   document.body.classList.add("in-game");
@@ -246,6 +297,7 @@ async function enterGameForEveryone(roomCode, room, playerName) {
   mountGameScreen({
     db,
     roomCode,
+    playerUid: currentUser.uid,
     playerName,
     maxPlayers: room.maxPlayers,
     players: playerNames,
@@ -319,7 +371,7 @@ function renderWaitingRoom(room) {
   els.waitingCapacity.textContent = `定員: ${maxPlayers}人（現在 ${room.players.length} / ${maxPlayers} 人）`;
   els.waitingPlayerList.innerHTML = "";
 
-  const me = room.players.find((p) => p.name === activePlayerName);
+  const me = room.players.find((p) => (currentUser && p.uid === currentUser.uid) || p.name === activePlayerName);
   const myReady = Boolean(me && me.ready);
 
   els.toggleReadyBtn.disabled = false;
@@ -331,7 +383,6 @@ function renderWaitingRoom(room) {
     if (player.ready) readyCount += 1;
 
     const li = document.createElement("li");
-
     const nameSpan = document.createElement("span");
     nameSpan.textContent = `${idx + 1}. ${player.name}${idx === 0 ? "（ホスト）" : ""}`;
 
@@ -356,9 +407,7 @@ function renderWaitingRoom(room) {
   }
 
   if (allReady && !isInGame && !room.started && room.activeGamePlayers.length === 0) {
-    if (gameStartTimerId) {
-      clearTimeout(gameStartTimerId);
-    }
+    if (gameStartTimerId) clearTimeout(gameStartTimerId);
     gameStartTimerId = setTimeout(async () => {
       try {
         const snap = await get(roomRef(roomCode));
@@ -366,7 +415,7 @@ function renderWaitingRoom(room) {
         const latestRoom = normalizeRoom(snap.val(), roomCode);
         if (!latestRoom || !areAllPlayersReady(latestRoom) || isInGame) return;
         if (latestRoom.started || latestRoom.activeGamePlayers.length > 0) return;
-        const currentName = activePlayerName || "Player";
+        const currentName = activePlayerName || savedAccountName || getGoogleDefaultName(currentUser) || "Player";
         await enterGameForEveryone(roomCode, latestRoom, currentName);
       } catch (err) {
         console.error("Failed to start game:", err);
@@ -383,20 +432,21 @@ async function leaveCurrentRoom() {
 
   const targetCode = currentRoomCode;
   const targetName = activePlayerName;
+  const targetUid = currentUser?.uid || "";
 
   currentRoomCode = null;
   activePlayerName = null;
   isInGame = false;
   detachRoomListener();
 
-  if (targetCode && targetName) {
+  if (targetCode && (targetUid || targetName)) {
     try {
       const snap = await get(roomRef(targetCode));
       if (snap.exists()) {
         const room = normalizeRoom(snap.val(), targetCode);
         if (room) {
           const nextPlayers = room.players
-            .filter((p) => p.name !== targetName)
+            .filter((p) => (targetUid ? p.uid !== targetUid : true) && p.name !== targetName)
             .map((p) => ({ ...p, ready: false }));
           const nextActiveGamePlayers = room.activeGamePlayers.filter((n) => n !== targetName);
 
@@ -420,26 +470,102 @@ async function leaveCurrentRoom() {
     }
   }
 
-  els.nameInput.value = generateRandomPlayerName();
   showLobbyStep("login");
 }
 
-function initLoginScreen() {
-  els.nameInput.value = generateRandomPlayerName();
-  els.cacheStatus.textContent = "ランダムな仮名を自動入力しました（変更も可能です）。";
+function updateAuthUi(user, displayName = "") {
+  const signedIn = Boolean(user);
+  if (els.googleLoginBtn) els.googleLoginBtn.disabled = signedIn;
+  if (els.googleLogoutBtn) els.googleLogoutBtn.disabled = !signedIn;
+  if (els.accountDisplayNameInput) els.accountDisplayNameInput.disabled = !signedIn;
+  if (els.saveAccountNameBtn) els.saveAccountNameBtn.disabled = !signedIn;
+  els.createRoomBtn.disabled = !signedIn;
+  els.joinRoomBtn.disabled = !signedIn;
+
+  if (signedIn) {
+    const googleName = getGoogleDefaultName(user);
+    const activeName = (displayName || savedAccountName || googleName).trim();
+    if (els.accountUidInfo) {
+      els.accountUidInfo.textContent = `Google名: ${googleName} / UID: ${user.uid.slice(0, 8)}...`;
+    }
+    if (els.accountDisplayNameInput) {
+      els.accountDisplayNameInput.value = activeName;
+    }
+    els.nameInput.value = activeName;
+    els.cacheStatus.textContent = `アカウント設定の名前を使用中: ${activeName}`;
+    els.lobbyError.textContent = "";
+  } else {
+    savedAccountName = "";
+    if (els.accountUidInfo) els.accountUidInfo.textContent = "未ログイン";
+    if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = "";
+    if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
+    els.nameInput.value = "";
+    els.cacheStatus.textContent = "Googleアカウントでログインしてください。";
+  }
 }
 
-els.createRoomBtn.addEventListener("click", () => {
+els.saveAccountNameBtn?.addEventListener("click", async () => {
+  const user = requireSignedInUser();
+  if (!user || !els.accountDisplayNameInput) return;
+
+  const nextName = els.accountDisplayNameInput.value.trim();
+  if (!nextName) {
+    if (els.accountSaveStatus) els.accountSaveStatus.textContent = "表示名を入力してください。";
+    return;
+  }
+
+  try {
+    els.saveAccountNameBtn.disabled = true;
+    const saved = await loadOrSyncUserProfile(user, nextName);
+    activePlayerName = saved;
+    updateAuthUi(user, saved);
+    if (els.accountSaveStatus) {
+      els.accountSaveStatus.textContent = `保存しました: ${saved}`;
+    }
+  } catch (err) {
+    console.error("Failed to save account display name:", err);
+    if (els.accountSaveStatus) {
+      els.accountSaveStatus.textContent = "名前の保存に失敗しました。";
+    }
+  } finally {
+    els.saveAccountNameBtn.disabled = false;
+  }
+});
+
+els.googleLoginBtn?.addEventListener("click", async () => {
+  try {
+    els.lobbyError.textContent = "";
+    const cred = await signInWithPopup(auth, googleProvider);
+    const syncedName = await loadOrSyncUserProfile(cred.user);
+    updateAuthUi(cred.user, syncedName);
+  } catch (err) {
+    console.error("Google sign-in failed:", err);
+    els.lobbyError.textContent = `Googleログインに失敗しました（${err?.code || "unknown"}）。`;
+  }
+});
+
+els.googleLogoutBtn?.addEventListener("click", async () => {
+  await leaveCurrentRoom();
+  try {
+    await signOut(auth);
+  } catch (err) {
+    console.error("Google sign-out failed:", err);
+  }
+});
+
+els.createRoomBtn.addEventListener("click", async () => {
   const playerName = getValidatedName();
-  if (!playerName) return;
+  if (!playerName || !currentUser) return;
   activePlayerName = playerName;
+  await loadOrSyncUserProfile(currentUser, playerName);
   showLobbyStep("settings");
 });
 
-els.joinRoomBtn.addEventListener("click", () => {
+els.joinRoomBtn.addEventListener("click", async () => {
   const playerName = getValidatedName();
-  if (!playerName) return;
+  if (!playerName || !currentUser) return;
   activePlayerName = playerName;
+  await loadOrSyncUserProfile(currentUser, playerName);
   els.joinError.textContent = "";
   els.joinCodeInput.value = "";
   showLobbyStep("join");
@@ -453,7 +579,7 @@ els.backFromJoinBtn.addEventListener("click", () => {
 
 els.confirmJoinBtn.addEventListener("click", async () => {
   const playerName = activePlayerName || getValidatedName();
-  if (!playerName) return;
+  if (!playerName || !currentUser) return;
 
   const normalizedCode = els.joinCodeInput.value.trim();
   if (!/^\d{4}$/.test(normalizedCode)) {
@@ -480,7 +606,9 @@ els.confirmJoinBtn.addEventListener("click", async () => {
       return;
     }
 
-    const existingPlayer = targetRoom.players.find((p) => p.name === playerName);
+    const existingPlayer = targetRoom.players.find(
+      (p) => (p.uid && p.uid === currentUser.uid) || p.name === playerName
+    );
     let nextPlayers = targetRoom.players;
 
     if (!existingPlayer) {
@@ -490,7 +618,7 @@ els.confirmJoinBtn.addEventListener("click", async () => {
       }
       nextPlayers = [
         ...targetRoom.players,
-        { name: playerName, ready: false }
+        { uid: currentUser.uid, name: playerName, ready: false }
       ];
       await update(roomRef(normalizedCode), {
         players: nextPlayers,
@@ -522,12 +650,13 @@ els.backFromSettingsBtn.addEventListener("click", () => {
 
 els.nextToWaitingBtn.addEventListener("click", async () => {
   const playerName = getValidatedName() || activePlayerName;
-  if (!playerName) return;
+  if (!playerName || !currentUser) return;
 
   const selectedRadio = document.querySelector('input[name="player-count"]:checked');
   const maxPlayers = selectedRadio ? Number(selectedRadio.value) : 3;
 
   try {
+    const syncedName = await loadOrSyncUserProfile(currentUser, playerName);
     const allRoomsSnap = await get(ref(db, "rooms"));
     const existingRooms = allRoomsSnap.exists() ? allRoomsSnap.val() : {};
     const code = generateFourDigitCode(existingRooms);
@@ -538,13 +667,13 @@ els.nextToWaitingBtn.addEventListener("click", async () => {
       started: false,
       gameState: null,
       activeGamePlayers: [],
-      players: [{ name: playerName, ready: false }],
+      players: [{ uid: currentUser.uid, name: syncedName, ready: false }],
       createdAt: Date.now()
     };
 
     await set(roomRef(code), newRoom);
 
-    activePlayerName = playerName;
+    activePlayerName = syncedName;
     currentRoomCode = code;
     attachRoomListener(code);
     renderWaitingRoom(newRoom);
@@ -556,7 +685,7 @@ els.nextToWaitingBtn.addEventListener("click", async () => {
 });
 
 els.toggleReadyBtn.addEventListener("click", async () => {
-  if (!currentRoomCode || !activePlayerName) return;
+  if (!currentRoomCode || !activePlayerName || !currentUser) return;
 
   try {
     const snap = await get(roomRef(currentRoomCode));
@@ -565,7 +694,9 @@ els.toggleReadyBtn.addEventListener("click", async () => {
     if (!room || room.started || room.gameState || room.activeGamePlayers.length > 0) return;
 
     const nextPlayers = room.players.map((p) =>
-      p.name === activePlayerName ? { ...p, ready: !p.ready } : p
+      (p.uid && p.uid === currentUser.uid) || p.name === activePlayerName
+        ? { ...p, uid: currentUser.uid, ready: !p.ready }
+        : p
     );
     const nextRoom = { ...room, players: nextPlayers };
     const nextStarted = areAllPlayersReady(nextRoom);
@@ -585,4 +716,22 @@ els.exitWaitingBtn.addEventListener("click", () => {
   leaveCurrentRoom();
 });
 
-initLoginScreen();
+onAuthStateChanged(auth, async (user) => {
+  currentUser = user || null;
+  if (currentUser) {
+    try {
+      const syncedName = await loadOrSyncUserProfile(currentUser);
+      updateAuthUi(currentUser, syncedName);
+    } catch (err) {
+      console.error("Failed to sync user profile:", err);
+      updateAuthUi(currentUser);
+    }
+  } else {
+    updateAuthUi(null);
+    if (currentRoomCode) {
+      await leaveCurrentRoom();
+    }
+  }
+});
+
+showLobbyStep("login");

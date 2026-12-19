@@ -19,6 +19,22 @@
         </div>
       </div>
 
+      <div id="account-settings-area" class="field">
+        <label>アカウント設定</label>
+        <div id="account-uid-info" class="hint">未ログイン</div>
+        <div class="btn-row" style="margin-top: 6px;">
+          <input
+            id="account-display-name-input"
+            type="text"
+            placeholder="Google連携後の表示名を変更"
+            maxlength="20"
+            disabled
+          />
+          <button id="save-account-name-btn" class="secondary" type="button" disabled>名前を保存</button>
+        </div>
+        <div id="account-save-status" class="hint"></div>
+      </div>
+
       <div class="field">
         <label for="player-name-input">プレイヤー名</label>
         <input id="player-name-input" type="text" placeholder="名前を入力してください" maxlength="20" />
