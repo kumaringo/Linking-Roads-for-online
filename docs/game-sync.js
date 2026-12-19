@@ -34,8 +34,9 @@ export function createGameSyncController(ctx) {
 
   function persist(state) {
     if (!dbInstance || !roomCode) return;
+    const players = ctx.getAllPlayers();
     const serializedHands = {};
-    for (const name of ctx.getAllPlayers()) {
+    for (const name of players) {
       serializedHands[name] = (state.handsByPlayer[name] || []).map(serializeCard);
     }
     const serializedBoard = {};
@@ -44,6 +45,7 @@ export function createGameSyncController(ctx) {
     }
 
     update(ref(dbInstance, `rooms/${roomCode}/gameState`), {
+      turnOrder: Array.isArray(state.turnOrder) && state.turnOrder.length > 0 ? state.turnOrder : players,
       sharedDeck: state.sharedDeck.map(serializeCard),
       handsByPlayer: serializedHands,
       boardCells: serializedBoard,

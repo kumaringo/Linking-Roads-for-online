@@ -99,8 +99,9 @@ function normalizeRoom(rawRoom, fallbackCode = "") {
   const players = rawPlayers.filter((p) => !disconnectedSet.has(p.name));
   const rawActive = rawRoom.activeGamePlayers ? (Array.isArray(rawRoom.activeGamePlayers) ? rawRoom.activeGamePlayers : Object.values(rawRoom.activeGamePlayers)) : [];
   const activeGamePlayers = rawActive.filter((n) => typeof n === "string" && n.length > 0 && !disconnectedSet.has(n));
-  const rawTurnOrder = rawRoom.turnOrder ? (Array.isArray(rawRoom.turnOrder) ? rawRoom.turnOrder : Object.values(rawRoom.turnOrder)) : [];
-  const turnOrder = rawTurnOrder.filter((n) => typeof n === "string" && n.length > 0 && !disconnectedSet.has(n));
+  const rawTurnOrder = rawRoom.gameState?.turnOrder || rawRoom.turnOrder;
+  const arrTurnOrder = rawTurnOrder ? (Array.isArray(rawTurnOrder) ? rawTurnOrder : Object.values(rawTurnOrder)) : [];
+  const turnOrder = arrTurnOrder.filter((n) => typeof n === "string" && n.length > 0 && !disconnectedSet.has(n));
   return { code: rawRoom.code || fallbackCode, maxPlayers: Number(rawRoom.maxPlayers) || 0, started: Boolean(rawRoom.started), gameState: rawRoom.gameState || null, turnOrder, activeGamePlayers, players, rawPlayersCount: rawPlayers.length, disconnectedSet, createdAt: rawRoom.createdAt || Date.now() };
 }
 
