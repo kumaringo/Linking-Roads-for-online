@@ -17,23 +17,30 @@ import {
   roomRef,
   tryStartRoomGame
 } from "./lobby-room.js";
+import { createSessionId, claimSingleTabSession } from "./session-lock.js";
 
 const els = {
   authScreen: document.getElementById("auth-screen"),
   lobbyScreen: document.getElementById("lobby-screen"),
   gameScreen: document.getElementById("game-screen"),
   authStatusText: document.getElementById("auth-status-text"),
+  authTabLockMsg: document.getElementById("auth-tab-lock-msg"),
   authError: document.getElementById("auth-error"),
   stepLogin: document.getElementById("step-login"),
+  stepAccountRecord: document.getElementById("step-account-record"),
   stepJoin: document.getElementById("step-join-room"),
   stepSettings: document.getElementById("step-room-settings"),
   stepWaiting: document.getElementById("step-waiting-room"),
   googleLoginBtn: document.getElementById("google-login-btn"),
   googleLogoutBtn: document.getElementById("google-logout-btn"),
   accountUidInfo: document.getElementById("account-uid-info"),
+  openAccountRecordBtn: document.getElementById("open-account-record-btn"),
+  backFromAccountBtn: document.getElementById("back-to-login-from-account-btn"),
   accountDisplayNameInput: document.getElementById("account-display-name-input"),
   saveAccountNameBtn: document.getElementById("save-account-name-btn"),
   accountSaveStatus: document.getElementById("account-save-status"),
+  recordCompletedMatches: document.getElementById("record-completed-matches"),
+  recordWins: document.getElementById("record-wins"),
   lobbyError: document.getElementById("lobby-error"),
   createRoomBtn: document.getElementById("create-room-btn"),
   joinRoomBtn: document.getElementById("join-room-btn"),
@@ -51,8 +58,13 @@ const els = {
   exitWaitingBtn: document.getElementById("exit-waiting-btn")
 };
 
+const currentSessionId = createSessionId();
+
 let currentUser = null, savedAccountName = "", currentRoomCode = null, activePlayerName = null;
 let isInGame = false, startingRoomCode = null, gameStartTimerId = null, unsubscribeRoom = null, authInitialized = false;
+let releaseSessionLock = null;
+let signingOutForLock = false;
+let tabConflictDetected = false;
 
 const detachRoomListener = () => {
   if (unsubscribeRoom) {
@@ -60,6 +72,21 @@ const detachRoomListener = () => {
     unsubscribeRoom = null;
   }
 };
+
+function releaseTabLock() {
+  if (typeof releaseSessionLock === "function") {
+    try {
+      releaseSessionLock();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+  releaseSessionLock = null;
+}
+
+function setAuthLockMessage(msg) {
+  if (els.authTabLockMsg) els.authTabLockMsg.textContent = msg || "";
+}
 
 function setScreen(screenName) {
   els.authScreen?.classList.toggle("active", screenName === "auth");
@@ -77,6 +104,7 @@ function showLobbyStep(stepName) {
   }
   setScreen("lobby");
   if (els.stepLogin) els.stepLogin.style.display = stepName === "login" ? "block" : "none";
+  if (els.stepAccountRecord) els.stepAccountRecord.style.display = stepName === "account" ? "block" : "none";
   if (els.stepJoin) els.stepJoin.style.display = stepName === "join" ? "block" : "none";
   if (els.stepSettings) els.stepSettings.style.display = stepName === "settings" ? "block" : "none";
   if (els.stepWaiting) els.stepWaiting.style.display = stepName === "waiting" ? "block" : "none";
@@ -99,12 +127,34 @@ function getAccountPlayerName() {
   return (els.accountDisplayNameInput?.value.trim() || "") || savedAccountName || getGoogleDefaultName(user);
 }
 
+async function refreshMatchRecordUi(uid) {
+  if (!uid) {
+    if (els.recordCompletedMatches) els.recordCompletedMatches.textContent = "完走した対戦回数: 0回";
+    if (els.recordWins) els.recordWins.textContent = "1位回数: 0回";
+    return;
+  }
+  try {
+    const snap = await get(ref(db, `users/${uid}/stats`));
+    const stats = snap.exists() ? snap.val() || {} : {};
+    if (els.recordCompletedMatches) {
+      els.recordCompletedMatches.textContent = `完走した対戦回数: ${Number(stats.completedMatches) || 0}回`;
+    }
+    if (els.recordWins) {
+      els.recordWins.textContent = `1位回数: ${Number(stats.wins) || 0}回`;
+    }
+  } catch (err) {
+    console.error(err);
+  }
+}
+
 function syncAccountUi(user, displayName = "") {
   if (!user) {
     savedAccountName = "";
     if (els.accountUidInfo) els.accountUidInfo.textContent = "未ログイン";
     if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = "";
     if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
+    if (els.recordCompletedMatches) els.recordCompletedMatches.textContent = "完走した対戦回数: 0回";
+    if (els.recordWins) els.recordWins.textContent = "1位回数: 0回";
     if (els.authStatusText) els.authStatusText.textContent = authInitialized ? "未ログイン" : "認証状態を確認中...";
     return;
   }
@@ -116,6 +166,42 @@ function syncAccountUi(user, displayName = "") {
   if (els.authStatusText) els.authStatusText.textContent = `ログイン中: ${activeName}`;
   if (els.authError) els.authError.textContent = "";
   if (els.lobbyError) els.lobbyError.textContent = "";
+}
+
+async function blockDuplicateTabLogin(message = "別タブで開いています。") {
+  if (signingOutForLock) return;
+  signingOutForLock = true;
+  try {
+    releaseTabLock();
+    if (currentRoomCode) await leaveCurrentRoom();
+    currentUser = null;
+    syncAccountUi(null);
+    setAuthLockMessage(message);
+    setScreen("auth");
+    await signOutGoogle();
+  } catch (err) {
+    console.error(err);
+  } finally {
+    signingOutForLock = false;
+  }
+}
+
+async function acquireTabLockForUser(user) {
+  releaseTabLock();
+  tabConflictDetected = false;
+  const result = await claimSingleTabSession(db, user.uid, currentSessionId, (msg) => {
+    tabConflictDetected = true;
+    blockDuplicateTabLogin(msg || "別タブで開いています。");
+  });
+  if (tabConflictDetected || result === false) {
+    await blockDuplicateTabLogin("別タブで開いています。");
+    return false;
+  }
+  if (typeof result === "function") {
+    releaseSessionLock = result;
+  }
+  setAuthLockMessage("");
+  return true;
 }
 
 const roomBridgeCtx = {
@@ -250,6 +336,19 @@ async function leaveCurrentRoom() {
   }
 }
 
+els.openAccountRecordBtn?.addEventListener("click", async () => {
+  const user = requireSignedInUser();
+  if (!user) return;
+  if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
+  showLobbyStep("account");
+  await refreshMatchRecordUi(user.uid);
+});
+
+els.backFromAccountBtn?.addEventListener("click", () => {
+  if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
+  showLobbyStep("login");
+});
+
 els.saveAccountNameBtn?.addEventListener("click", async () => {
   const user = requireSignedInUser();
   const nextName = els.accountDisplayNameInput?.value.trim() || "";
@@ -274,10 +373,14 @@ els.saveAccountNameBtn?.addEventListener("click", async () => {
 els.googleLoginBtn?.addEventListener("click", async () => {
   try {
     if (els.authError) els.authError.textContent = "";
+    setAuthLockMessage("");
     els.googleLoginBtn.disabled = true;
     const { user, displayName } = await signInWithGoogle();
+    const locked = await acquireTabLockForUser(user);
+    if (!locked) return;
     currentUser = user;
     syncAccountUi(user, displayName);
+    await refreshMatchRecordUi(user.uid);
     showLobbyStep("login");
   } catch (err) {
     console.error(err);
@@ -290,9 +393,11 @@ els.googleLoginBtn?.addEventListener("click", async () => {
 els.googleLogoutBtn?.addEventListener("click", async () => {
   try {
     els.googleLogoutBtn.disabled = true;
+    releaseTabLock();
     await leaveCurrentRoom();
     await signOutGoogle();
     currentUser = null;
+    setAuthLockMessage("");
     syncAccountUi(null);
     setScreen("auth");
   } catch (err) {
@@ -438,13 +543,21 @@ els.toggleReadyBtn?.addEventListener("click", async () => {
 
 subscribeAuthState(async (user) => {
   authInitialized = true;
-  currentUser = user || null;
-  if (!currentUser) {
+  if (signingOutForLock) return;
+
+  if (!user) {
+    releaseTabLock();
     if (currentRoomCode) await leaveCurrentRoom();
+    currentUser = null;
     syncAccountUi(null);
     setScreen("auth");
     return;
   }
+
+  const locked = await acquireTabLockForUser(user);
+  if (!locked) return;
+
+  currentUser = user;
   try {
     const syncedName = await loadOrSyncUserProfile(currentUser);
     syncAccountUi(currentUser, syncedName);
@@ -452,6 +565,7 @@ subscribeAuthState(async (user) => {
     console.error(err);
     syncAccountUi(currentUser);
   }
+  await refreshMatchRecordUi(currentUser.uid);
   if (!isInGame) showLobbyStep("login");
 });
 

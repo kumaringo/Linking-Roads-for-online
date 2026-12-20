@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Linking Roads for online ver1.1</title>
+  <title>Linking Roads for online ver1.0</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -15,6 +15,7 @@
         <button id="google-login-btn" type="button">Googleでログイン</button>
       </div>
       <div id="auth-status-text" class="hint"></div>
+      <div id="auth-tab-lock-msg" class="error-msg"></div>
       <div id="auth-error" class="error-msg"></div>
     </div>
   </section>
@@ -26,9 +27,31 @@
         <button id="google-logout-btn" class="secondary" type="button">ログアウト</button>
       </div>
 
-      <div id="account-settings-area" class="field">
-        <label>アカウント設定</label>
+      <div id="account-summary-area" class="field">
         <div id="account-uid-info" class="hint">未ログイン</div>
+      </div>
+
+      <div class="btn-row">
+        <button id="open-account-record-btn" class="secondary" type="button">アカウント設定・記録</button>
+      </div>
+
+      <hr class="lobby-divider" />
+
+      <div class="btn-row">
+        <button id="create-room-btn" type="button">ルーム作成</button>
+        <button id="join-room-btn" class="secondary" type="button">ルーム参加</button>
+      </div>
+      <div id="lobby-error" class="error-msg"></div>
+    </div>
+
+    <div id="step-account-record" style="display: none;">
+      <div class="game-header">
+        <h2>アカウント設定・記録</h2>
+        <button id="back-to-login-from-account-btn" class="secondary" type="button">ロビーに戻る</button>
+      </div>
+
+      <div class="field">
+        <label for="account-display-name-input">表示名設定</label>
         <div class="btn-row" style="margin-top: 6px;">
           <input
             id="account-display-name-input"
@@ -41,11 +64,11 @@
         <div id="account-save-status" class="hint"></div>
       </div>
 
-      <div class="btn-row">
-        <button id="create-room-btn" type="button">ルーム作成</button>
-        <button id="join-room-btn" class="secondary" type="button">ルーム参加</button>
+      <div class="field">
+        <label>対戦記録（完走のみカウント）</label>
+        <div id="record-completed-matches" class="hint">完走した対戦回数: 0回</div>
+        <div id="record-wins" class="hint">1位回数: 0回</div>
       </div>
-      <div id="lobby-error" class="error-msg"></div>
     </div>
 
     <div id="step-join-room" style="display: none;">
