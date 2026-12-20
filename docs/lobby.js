@@ -19,6 +19,8 @@ import {
 } from "./lobby-room.js";
 import { createSessionId, claimSingleTabSession } from "./session-lock.js";
 
+const RESULT_AUTO_RETURN_SEC = 20;
+
 const els = {
   authScreen: document.getElementById("auth-screen"),
   lobbyScreen: document.getElementById("lobby-screen"),
@@ -55,16 +57,22 @@ const els = {
   waitingReadyStatus: document.getElementById("waiting-ready-status"),
   waitingPlayerList: document.getElementById("waiting-player-list"),
   toggleReadyBtn: document.getElementById("toggle-ready-btn"),
-  exitWaitingBtn: document.getElementById("exit-waiting-btn")
+  exitWaitingBtn: document.getElementById("exit-waiting-btn"),
+  rankingOverlay: document.getElementById("ranking-overlay"),
+  resultAutoReturnNotice: document.getElementById("result-auto-return-notice"),
+  returnLobbyBtn: document.getElementById("return-lobby-btn")
 };
 
 const currentSessionId = createSessionId();
 
 let currentUser = null, savedAccountName = "", currentRoomCode = null, activePlayerName = null;
 let isInGame = false, startingRoomCode = null, gameStartTimerId = null, unsubscribeRoom = null, authInitialized = false;
-let releaseSessionLock = null;
+let sessionLockHandle = null;
 let signingOutForLock = false;
 let tabConflictDetected = false;
+let resultCountdownTimerId = null;
+let resultRemainingSec = RESULT_AUTO_RETURN_SEC;
+let resultObserver = null;
 
 const detachRoomListener = () => {
   if (unsubscribeRoom) {
@@ -73,15 +81,24 @@ const detachRoomListener = () => {
   }
 };
 
+function clearResultAutoReturnTimer() {
+  if (resultCountdownTimerId) {
+    clearInterval(resultCountdownTimerId);
+    resultCountdownTimerId = null;
+  }
+  resultRemainingSec = RESULT_AUTO_RETURN_SEC;
+  if (els.resultAutoReturnNotice) els.resultAutoReturnNotice.textContent = "";
+}
+
 function releaseTabLock() {
-  if (typeof releaseSessionLock === "function") {
+  if (sessionLockHandle && typeof sessionLockHandle.release === "function") {
     try {
-      releaseSessionLock();
+      sessionLockHandle.release();
     } catch (err) {
       console.error(err);
     }
   }
-  releaseSessionLock = null;
+  sessionLockHandle = null;
 }
 
 function setAuthLockMessage(msg) {
@@ -93,11 +110,14 @@ function setScreen(screenName) {
   els.lobbyScreen?.classList.toggle("active", screenName === "lobby");
   els.gameScreen?.classList.toggle("active", screenName === "game");
   document.body.classList.toggle("in-game", screenName === "game");
+  if (screenName !== "game") clearResultAutoReturnTimer();
+  sessionLockHandle?.setInGame(screenName === "game");
 }
 
 function showLobbyStep(stepName) {
   isInGame = false;
   startingRoomCode = null;
+  clearResultAutoReturnTimer();
   if (!currentUser) {
     setScreen("auth");
     return;
@@ -108,6 +128,58 @@ function showLobbyStep(stepName) {
   if (els.stepJoin) els.stepJoin.style.display = stepName === "join" ? "block" : "none";
   if (els.stepSettings) els.stepSettings.style.display = stepName === "settings" ? "block" : "none";
   if (els.stepWaiting) els.stepWaiting.style.display = stepName === "waiting" ? "block" : "none";
+}
+
+function returnToLobbyFromResult() {
+  clearResultAutoReturnTimer();
+  if (els.returnLobbyBtn && els.returnLobbyBtn.style.display !== "none") {
+    els.returnLobbyBtn.click();
+    return;
+  }
+  leaveCurrentRoom().then(() => showLobbyStep("login"));
+}
+
+function startResultAutoReturnCountdown() {
+  if (resultCountdownTimerId) return;
+  resultRemainingSec = RESULT_AUTO_RETURN_SEC;
+  if (els.resultAutoReturnNotice) {
+    els.resultAutoReturnNotice.textContent = `${resultRemainingSec}秒後に自動でロビーへ戻ります。`;
+  }
+  resultCountdownTimerId = setInterval(() => {
+    if (!isResultOverlayVisible()) {
+      clearResultAutoReturnTimer();
+      return;
+    }
+    resultRemainingSec -= 1;
+    if (resultRemainingSec <= 0) {
+      returnToLobbyFromResult();
+      return;
+    }
+    if (els.resultAutoReturnNotice) {
+      els.resultAutoReturnNotice.textContent = `${resultRemainingSec}秒後に自動でロビーへ戻ります。`;
+    }
+  }, 1000);
+}
+
+function isResultOverlayVisible() {
+  const overlay = els.rankingOverlay;
+  if (!overlay || !isInGame) return false;
+  const style = window.getComputedStyle(overlay);
+  return style.display !== "none" && style.visibility !== "hidden" && overlay.offsetParent !== null;
+}
+
+function setupResultOverlayWatcher() {
+  if (!els.rankingOverlay || resultObserver) return;
+  const syncWatcher = () => {
+    if (isResultOverlayVisible()) startResultAutoReturnCountdown();
+    else clearResultAutoReturnTimer();
+  };
+  resultObserver = new MutationObserver(syncWatcher);
+  resultObserver.observe(els.rankingOverlay, {
+    attributes: true,
+    attributeFilter: ["style", "class"]
+  });
+  setInterval(syncWatcher, 500);
 }
 
 function requireSignedInUser() {
@@ -193,13 +265,11 @@ async function acquireTabLockForUser(user) {
     tabConflictDetected = true;
     blockDuplicateTabLogin(msg || "別タブで開いています。");
   });
-  if (tabConflictDetected || result === false) {
-    await blockDuplicateTabLogin("別タブで開いています。");
+  if (tabConflictDetected || result === false || !result) {
+    await blockDuplicateTabLogin("別タブでゲーム中のためログインできません。");
     return false;
   }
-  if (typeof result === "function") {
-    releaseSessionLock = result;
-  }
+  sessionLockHandle = result;
   setAuthLockMessage("");
   return true;
 }
@@ -211,7 +281,10 @@ const roomBridgeCtx = {
   isInGame: () => isInGame,
   getStartingRoomCode: () => startingRoomCode,
   setGameSessionState: (patch) => {
-    if ("isInGame" in patch) isInGame = Boolean(patch.isInGame);
+    if ("isInGame" in patch) {
+      isInGame = Boolean(patch.isInGame);
+      sessionLockHandle?.setInGame(isInGame);
+    }
     if ("startingRoomCode" in patch) startingRoomCode = patch.startingRoomCode;
   },
   clearCurrentRoom: () => {
@@ -301,11 +374,13 @@ function renderWaitingRoom(room) {
 async function leaveCurrentRoom() {
   clearTimeout(gameStartTimerId);
   gameStartTimerId = null;
+  clearResultAutoReturnTimer();
   const targetCode = currentRoomCode, targetName = activePlayerName, targetUid = currentUser?.uid || "";
   currentRoomCode = null;
   activePlayerName = null;
   isInGame = false;
   startingRoomCode = null;
+  sessionLockHandle?.setInGame(false);
   detachRoomListener();
   if (targetCode && (targetUid || targetName)) {
     try {
@@ -436,6 +511,10 @@ els.backFromSettingsBtn?.addEventListener("click", () => showLobbyStep("login"))
 els.exitWaitingBtn?.addEventListener("click", async () => {
   await leaveCurrentRoom();
   showLobbyStep("login");
+});
+
+els.returnLobbyBtn?.addEventListener("click", () => {
+  clearResultAutoReturnTimer();
 });
 
 els.confirmJoinBtn?.addEventListener("click", async () => {
@@ -569,4 +648,5 @@ subscribeAuthState(async (user) => {
   if (!isInGame) showLobbyStep("login");
 });
 
+setupResultOverlayWatcher();
 setScreen("auth");
