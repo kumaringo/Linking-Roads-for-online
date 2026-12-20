@@ -65,8 +65,51 @@ export const CARD_CODES = [
   [0, 5, 5, 0, 0]
 ];
 
-// 拡張版(FFS)追加カード群（5色目=ピンク:6, 6色目=黄緑:7）※追って指示で追加
-export const FFS_EXTRA_CARD_CODES = [];
+// 拡張版(FFS)追加カード群（5色目=ピンク:6, 6色目=黄緑:7）計24枚
+export const FFS_EXTRA_CARD_CODES = [
+  // ピンク1つ（8枚：うち数字1が2枚、数字2が2枚、数字なし4枚）
+  [1, 6, 0, 0, 0],
+  [1, 6, 0, 0, 0],
+  [2, 6, 0, 0, 0],
+  [2, 6, 0, 0, 0],
+  [0, 6, 0, 0, 0],
+  [0, 6, 0, 0, 0],
+  [0, 6, 0, 0, 0],
+  [0, 6, 0, 0, 0],
+
+  // 直線：片方ピンク × 反対側（赤・青・緑・黄 各1枚 = 4枚）
+  [0, 1, 0, 6, 0],
+  [0, 2, 0, 6, 0],
+  [0, 3, 0, 6, 0],
+  [0, 4, 0, 6, 0],
+
+  // 直線：黄緑 × ピンク（4枚：うち数字1・2が各1枚）
+  [1, 7, 0, 6, 0],
+  [2, 7, 0, 6, 0],
+  [0, 7, 0, 6, 0],
+  [0, 7, 0, 6, 0],
+
+  // 直線：黄緑 × 黄緑（4枚：うち数字2が1枚）
+  [2, 7, 0, 7, 0],
+  [0, 7, 0, 7, 0],
+  [0, 7, 0, 7, 0],
+  [0, 7, 0, 7, 0],
+
+  // T字：3方向が黒(S)（4枚）
+  [0, 5, 5, 0, 5],
+  [0, 5, 5, 0, 5],
+  [0, 5, 5, 0, 5],
+  [0, 5, 5, 0, 5]
+];
+
+export const FFS_CARD_CODE_SET = new Set(FFS_EXTRA_CARD_CODES.map((code) => code.join(",")));
+
+export function isFfsCard(card) {
+  const raw = Array.isArray(card?.raw) ? card.raw : null;
+  if (!raw) return false;
+  if (raw.slice(1, 5).some((v) => v === 6 || v === 7)) return true;
+  return FFS_CARD_CODE_SET.has(raw.join(","));
+}
 
 export const COLOR_MAP = {
   0: null,
