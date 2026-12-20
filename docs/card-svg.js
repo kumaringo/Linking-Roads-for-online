@@ -1,4 +1,4 @@
-import { COLOR_MAP, rotateCardCode } from "./card.js";
+import { COLOR_MAP, isFfsCard, rotateCardCode } from "./card.js";
 
 export function createCardSvgElement(card, rotationOverride = null) {
   const baseCode = card && Array.isArray(card.raw) ? card.raw : [0, 0, 0, 0, 0];
@@ -69,6 +69,17 @@ export function createCardSvgElement(card, rotationOverride = null) {
       labelEl.textContent = colorInfo.label;
       svg.appendChild(labelEl);
     }
+  }
+
+  if (isFfsCard({ raw: baseCode })) {
+    const ffsLabel = document.createElementNS(svgNS, "text");
+    ffsLabel.setAttribute("x", "5");
+    ffsLabel.setAttribute("y", "17.5");
+    ffsLabel.setAttribute("fill", "#111111");
+    ffsLabel.setAttribute("font-size", "15");
+    ffsLabel.setAttribute("font-weight", "bold");
+    ffsLabel.textContent = "FFS";
+    svg.appendChild(ffsLabel);
   }
 
   const hubCircle = document.createElementNS(svgNS, "circle");
