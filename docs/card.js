@@ -1,5 +1,5 @@
 // フォーマット: [数字(0=なし,1,2), 上, 右, 下, 左]
-// 色: 0=なし, 1=赤, 2=青, 3=緑, 4=黄, 5=黒(スペシャル)
+// 色: 0=なし, 1=赤, 2=青, 3=緑, 4=黄, 5=黒(スペシャル), 6=ピンク, 7=黄緑(トキミドリ)
 // ※反対色ペアを (1,2)=赤×青 とし、2色T字は対面(上・下)を同色に構成
 export const CARD_CODES = [
   // --- 1枚目: 色1つのみ（数字なし）24枚（赤・青・緑・黄 各6枚） ---
@@ -65,14 +65,24 @@ export const CARD_CODES = [
   [0, 5, 5, 0, 0]
 ];
 
+// 拡張版(FFS)追加カード群（5色目=ピンク:6, 6色目=黄緑:7）※追って指示で追加
+export const FFS_EXTRA_CARD_CODES = [];
+
 export const COLOR_MAP = {
   0: null,
   1: { name: "赤", fill: "#e53935", label: "" },
   2: { name: "青", fill: "#1e88e5", label: "" },
   3: { name: "緑", fill: "#43a047", label: "" },
   4: { name: "黄", fill: "#fdd835", label: "" },
-  5: { name: "黒", fill: "#111111", label: "S" }
+  5: { name: "黒", fill: "#111111", label: "S" },
+  6: { name: "ピンク", fill: "#ec4899", label: "" },
+  7: { name: "黄緑", fill: "#84cc16", label: "" }
 };
+
+export function getCardCodes(options = {}) {
+  const ffsEnabled = Boolean(options?.ffsEnabled);
+  return ffsEnabled ? [...CARD_CODES, ...FFS_EXTRA_CARD_CODES] : [...CARD_CODES];
+}
 
 /**
  * 数値配列 [num, top, right, bottom, left] をカードオブジェクトに変換

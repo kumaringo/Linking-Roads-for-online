@@ -20,7 +20,7 @@ const els = {
 };
 
 let renderFrameId = null, needsRender = true, exitCallback = null, sessionState = null, resetTimerId = null;
-let turnOrder = [];
+let ffsEnabled = false, turnOrder = [];
 let sharedDeck = [], handsByPlayer = {}, boardCells = {}, currentTurnIndex = 0, hasDrawnThisTurn = false;
 let pendingPenaltyCount = 0, lastConnectorName = null, lastPlacedCell = null, boardResetNotice = "";
 let consecutivePassCount = 0, firstPassPlayerName = null, finishedOrder = [], rankings = [];
@@ -55,6 +55,7 @@ const evaluateConnection = (gx, gy, card, rot) => evaluateConnectionAt(boardCell
 
 function getSyncSnapshot() {
   return {
+    ffsEnabled,
     turnOrder: getAllPlayers(),
     sharedDeck, handsByPlayer, boardCells, currentTurnIndex, hasDrawnThisTurn, pendingPenaltyCount,
     lastConnectorName, lastPlacedCell, boardResetNotice, consecutivePassCount, firstPassPlayerName,
@@ -64,6 +65,7 @@ function getSyncSnapshot() {
 }
 
 function setGameState(patch) {
+  if ("ffsEnabled" in patch) ffsEnabled = Boolean(patch.ffsEnabled);
   if ("turnOrder" in patch && Array.isArray(patch.turnOrder) && patch.turnOrder.length > 0) turnOrder = [...patch.turnOrder];
   if ("sharedDeck" in patch) sharedDeck = patch.sharedDeck;
   if ("handsByPlayer" in patch) handsByPlayer = patch.handsByPlayer;
@@ -156,6 +158,7 @@ function handleDisconnectedPlayersCheck() {
 
 function applySnapshot(raw) {
   if (!raw || typeof raw !== "object") return;
+  if (typeof raw.ffsEnabled === "boolean") ffsEnabled = raw.ffsEnabled;
   if (Array.isArray(raw.turnOrder) && raw.turnOrder.length > 0) turnOrder = [...raw.turnOrder];
   sharedDeck = Array.isArray(raw.sharedDeck) ? raw.sharedDeck.map(deserializeCard).filter(Boolean) : [];
   const nextHands = {};
@@ -227,7 +230,7 @@ function cleanupAndExit() {
   clearResetTimer(); syncController.detach();
   if (renderFrameId) { cancelAnimationFrame(renderFrameId); renderFrameId = null; }
   needsRender = false; dragState = null; pendingPlacement = null; selectedHandCard = null; inspectedPlayerName = ""; spectateChoiceMade = false;
-  turnOrder = [];
+  turnOrder = []; ffsEnabled = false;
   inputController.reset(); sessionState = null;
   if (typeof exitCallback === "function") exitCallback();
 }
@@ -318,10 +321,11 @@ function renderAll() {
   els.returnLobbyBtn.style.display = isGameFinished ? "inline-block" : "none";
   const validSpotKeys = selectedHandCard && isMyTurn() && !pendingPlacement ? computeValidSpotKeysForCard(boardCells, selectedHandCard, selectedHandCard.rotation || 0, pendingPenaltyCount, myHand.length) : new Set();
 
+  const modeLabel = ffsEnabled ? "FFS" : "通常";
   if (boardResetNotice) { els.statusBannerEl.textContent = boardResetNotice; els.statusBannerEl.className = "status-banner notice"; }
   else {
     const pText = pendingPenaltyCount > 0 ? ` / 累積ペナルティ: ${pendingPenaltyCount}枚` : "";
-    els.statusBannerEl.textContent = isGameFinished ? `Room: ${sessionState.roomCode}（${sessionState.maxPlayers}人制） / ゲーム終了` : `Room: ${sessionState.roomCode}（${sessionState.maxPlayers}人制） / 山札残り: ${sharedDeck.length}枚 / 手番: ${activePlayerName}${pText}`;
+    els.statusBannerEl.textContent = isGameFinished ? `Room: ${sessionState.roomCode}（${sessionState.maxPlayers}人制・${modeLabel}） / ゲーム終了` : `Room: ${sessionState.roomCode}（${sessionState.maxPlayers}人制・${modeLabel}） / 山札残り: ${sharedDeck.length}枚 / 手番: ${activePlayerName}${pText}`;
     els.statusBannerEl.className = "status-banner";
   }
 
@@ -336,16 +340,17 @@ function loop() { if (!sessionState) return; if (needsRender) { needsRender = fa
 
 export async function mountGameScreen(config) {
   sessionState = config; exitCallback = config.onExitToLobby || null; clearResetTimer();
+  ffsEnabled = Boolean(config.ffsEnabled);
   turnOrder = Array.isArray(config.turnOrder) && config.turnOrder.length > 0 ? [...config.turnOrder] : (Array.isArray(config.players) ? [...config.players] : []);
   boardPanX = 0; boardPanY = 0; boardScale = 1; dragState = null; pendingPlacement = null; selectedHandCard = null;
   disconnectedPlayers = {}; spectateChoiceMade = false; inspectedPlayerName = ""; inputController.reset();
   els.returnLobbyBtn.style.display = "none";
   els.roomLabelEl.textContent = `ルーム: ${config.roomCode}`;
-  els.playerLabelEl.textContent = ` / プレイヤー: ${config.playerName}（${config.maxPlayers}人設定）`;
+  els.playerLabelEl.textContent = ` / プレイヤー: ${config.playerName}（${config.maxPlayers}人・${ffsEnabled ? "FFS" : "通常"}）`;
 
   await syncController.connect(config, () => {
     const players = getAllPlayers();
-    const dealt = dealHandsToPlayers(createDeck(true), players, INITIAL_HAND_SIZE);
+    const dealt = dealHandsToPlayers(createDeck(true, { ffsEnabled }), players, INITIAL_HAND_SIZE);
     handsByPlayer = dealt.hands;
     const nextDeck = [...dealt.remainingDeck];
     boardCells = nextDeck.length > 0 ? { [cellKey(0, 0)]: { gx: 0, gy: 0, card: { ...nextDeck.shift(), rotation: 0 } } } : {};

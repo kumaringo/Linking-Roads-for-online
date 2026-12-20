@@ -1,4 +1,4 @@
-import { CARD_CODES, parseCardCode, rotateCardCode } from "./card.js";
+import { getCardCodes, parseCardCode, rotateCardCode } from "./card.js";
 
 export const INITIAL_HAND_SIZE = 7;
 export const BLACK_EDGE_CODE = 5;
@@ -21,8 +21,9 @@ export function shuffleCards(cards) {
   return copy;
 }
 
-export function createDeck(shouldShuffle = true) {
-  const deck = CARD_CODES.map((code, idx) => ({
+export function createDeck(shouldShuffle = true, options = {}) {
+  const codes = getCardCodes(options);
+  const deck = codes.map((code, idx) => ({
     uid: `card_${idx + 1}_${Math.random().toString(36).slice(2, 7)}`,
     ...parseCardCode(code, idx),
     rotation: 0
