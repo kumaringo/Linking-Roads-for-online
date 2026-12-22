@@ -20,16 +20,20 @@ export async function claimSingleTabSession(db, uid, sessionId, onConflict) {
   const current = snap.val();
   const now = Date.now();
 
-  const hasActiveOther =
+  const hasActiveOther = Boolean(
     current &&
-    current.sessionId &&
-    current.sessionId !== sessionId &&
-    now - (current.updatedAt || 0) < STALE_MS;
+      current.sessionId &&
+      current.sessionId !== sessionId &&
+      now - (current.updatedAt || 0) < STALE_MS
+  );
 
+  // 別タブがゲーム中なら、このタブからの上書き・ログインを拒否する
   if (hasActiveOther && current.inGame) {
-    onConflict?.("別タブでゲーム中のためログインできません。");
+    onConflict?.("別タブでゲーム中のためログインできません。", { code: "IN_GAME_CONFLICT" });
     return false;
   }
+
+  let currentInGame = false;
 
   await set(presenceRef, {
     sessionId,
@@ -42,21 +46,34 @@ export async function claimSingleTabSession(db, uid, sessionId, onConflict) {
     update(presenceRef, { updatedAt: Date.now() }).catch(() => {});
   }, 15000);
 
+  let released = false;
+
   const unsubscribe = onValue(presenceRef, (snapshot) => {
+    if (released) return;
     const val = snapshot.val();
-    if (val && val.sessionId && val.sessionId !== sessionId) {
-      onConflict?.("別のタブで開かれたため、このタブをログアウトしました。");
+    if (!val || !val.sessionId) return;
+
+    if (val.sessionId !== sessionId) {
+      // 自分がゲーム中でないときだけ別タブへの引き継ぎ通知を出す
+      if (!currentInGame) {
+        onConflict?.("別のタブで開かれたため、このタブをログアウトしました。", {
+          code: "TAKEN_OVER_BY_OTHER_TAB"
+        });
+      }
     }
   });
 
   return {
     setInGame(flag) {
+      currentInGame = Boolean(flag);
       return update(presenceRef, {
-        inGame: Boolean(flag),
+        inGame: currentInGame,
         updatedAt: Date.now()
       }).catch(() => {});
     },
     release() {
+      if (released) return;
+      released = true;
       clearInterval(heartbeat);
       unsubscribe();
       remove(presenceRef).catch(() => {});
