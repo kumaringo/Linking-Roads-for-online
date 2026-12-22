@@ -209,10 +209,7 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
 
         const names = players.map((p) => p.name);
         const existingOrder = toStringArray(raw.gameState?.turnOrder ?? raw.turnOrder);
-        let nextOrder = isSameNameSet(existingOrder, names) ? existingOrder : shuffleNames(names);
-        if (!isSameNameSet(existingOrder, names) && names.length >= 2 && nextOrder.every((n, i) => n === names[i])) {
-          nextOrder = shuffleNames(names);
-        }
+        const nextOrder = isSameNameSet(existingOrder, names) ? existingOrder : shuffleNames(names);
 
         const nextActive = toStringArray(raw.activeGamePlayers);
         const ffsFlag = Boolean(raw.ffsEnabled ?? raw.gameState?.ffsEnabled);

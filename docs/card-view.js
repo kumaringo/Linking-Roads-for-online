@@ -1,3 +1,4 @@
+
 import { createCardSvgElement } from "./card-svg.js";
 import { hasBlackEdge } from "./game-rules.js";
 
@@ -227,8 +228,8 @@ export function renderBoardView(els, state, callbacks) {
     grid.className = "pending-btn-grid";
 
     const buttons = [
-      { label: "右回転", bg: "#1e293b", border: "#94a3b8", disabled: false, onClick: () => callbacks.onRotatePending(1) },
       { label: "左回転", bg: "#1e293b", border: "#94a3b8", disabled: false, onClick: () => callbacks.onRotatePending(-1) },
+      { label: "右回転", bg: "#1e293b", border: "#94a3b8", disabled: false, onClick: () => callbacks.onRotatePending(1) },
       {
         label: isBlackFinishBlocked ? "スペシャルを含むカードではあがれません" : "決定",
         bg: canConfirm ? "#15803d" : "#334155",
@@ -371,20 +372,20 @@ export function renderSideAndHandView(els, state, callbacks) {
         const rotRow = document.createElement("div");
         rotRow.className = "side-rot-row";
 
-        const leftBtn = document.createElement("button");
-        leftBtn.type = "button";
-        leftBtn.textContent = "左回転";
-        styleActionButton(leftBtn, { bg: "#1e293b", border: "#94a3b8" });
-        leftBtn.addEventListener("click", () => callbacks.onRotateSelected(-1));
-
         const rightBtn = document.createElement("button");
         rightBtn.type = "button";
         rightBtn.textContent = "右回転";
         styleActionButton(rightBtn, { bg: "#1e293b", border: "#94a3b8" });
         rightBtn.addEventListener("click", () => callbacks.onRotateSelected(1));
 
-        rotRow.appendChild(leftBtn);
+        const leftBtn = document.createElement("button");
+        leftBtn.type = "button";
+        leftBtn.textContent = "左回転";
+        styleActionButton(leftBtn, { bg: "#1e293b", border: "#94a3b8" });
+        leftBtn.addEventListener("click", () => callbacks.onRotateSelected(-1));
+
         rotRow.appendChild(rightBtn);
+        rotRow.appendChild(leftBtn);
         els.sideActionPanelEl.appendChild(rotRow);
 
         const placeBtn = document.createElement("button");
