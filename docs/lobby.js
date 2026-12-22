@@ -81,6 +81,13 @@ const detachRoomListener = () => {
   }
 };
 
+function clearGameStartTimer() {
+  if (gameStartTimerId) {
+    clearTimeout(gameStartTimerId);
+    gameStartTimerId = null;
+  }
+}
+
 function clearResultAutoReturnTimer() {
   if (resultCountdownTimerId) {
     clearInterval(resultCountdownTimerId);
@@ -115,6 +122,7 @@ function setScreen(screenName) {
 }
 
 function showLobbyStep(stepName) {
+  clearGameStartTimer();
   isInGame = false;
   startingRoomCode = null;
   clearResultAutoReturnTimer();
@@ -280,6 +288,7 @@ const roomBridgeCtx = {
   getActivePlayerName: () => activePlayerName,
   isInGame: () => isInGame,
   getStartingRoomCode: () => startingRoomCode,
+  clearGameStartTimer,
   setGameSessionState: (patch) => {
     if ("isInGame" in patch) {
       isInGame = Boolean(patch.isInGame);
@@ -302,8 +311,7 @@ function attachRoomListener(roomCode) {
     async (snapshot) => {
       if (!currentRoomCode || currentRoomCode !== roomCode) return;
       if (!snapshot.exists()) {
-        clearTimeout(gameStartTimerId);
-        gameStartTimerId = null;
+        clearGameStartTimer();
         currentRoomCode = null;
         isInGame = false;
         startingRoomCode = null;
@@ -329,8 +337,9 @@ function renderWaitingRoom(room) {
   }
   const roomCode = room.code, maxPlayers = Number(room.maxPlayers) || 0, isFull = hasRequiredPlayerCount(room);
   const ffsText = room.ffsEnabled ? "FFS: あり" : "FFS: なし";
+  const handText = `初期手札: ${room.initialHandSize || 7}枚`;
   if (els.waitingCode) els.waitingCode.textContent = roomCode;
-  if (els.waitingCapacity) els.waitingCapacity.textContent = `定員: ${maxPlayers}人（現在 ${room.players.length} / ${maxPlayers} 人） / ${ffsText}`;
+  if (els.waitingCapacity) els.waitingCapacity.textContent = `定員: ${maxPlayers}人（現在 ${room.players.length} / ${maxPlayers} 人） / ${ffsText} / ${handText}`;
   if (els.waitingPlayerList) els.waitingPlayerList.innerHTML = "";
 
   const me = room.players.find((p) => (currentUser && p.uid === currentUser.uid) || p.name === activePlayerName);
@@ -362,8 +371,8 @@ function renderWaitingRoom(room) {
     else els.waitingReadyStatus.textContent = `定員達成（${room.players.length}/${maxPlayers}人）/ 準備完了: ${readyCount}/${maxPlayers}人（全員が押すと自動開始）`;
   }
 
-  if ((allReady || room.started) && !isInGame && startingRoomCode !== roomCode) {
-    clearTimeout(gameStartTimerId);
+  if (allReady && !room.started && !isInGame && startingRoomCode !== roomCode) {
+    clearGameStartTimer();
     const delayMs = isRoomHost(room, currentUser, activePlayerName) ? 150 : 600;
     gameStartTimerId = setTimeout(() => {
       tryStartRoomGame(roomBridgeCtx, roomCode, room);
@@ -372,8 +381,7 @@ function renderWaitingRoom(room) {
 }
 
 async function leaveCurrentRoom() {
-  clearTimeout(gameStartTimerId);
-  gameStartTimerId = null;
+  clearGameStartTimer();
   clearResultAutoReturnTimer();
   const targetCode = currentRoomCode, targetName = activePlayerName, targetUid = currentUser?.uid || "";
   currentRoomCode = null;
@@ -563,6 +571,7 @@ els.nextToWaitingBtn?.addEventListener("click", async () => {
   if (!playerName || !currentUser) return;
   const maxPlayers = Number(document.querySelector('input[name="player-count"]:checked')?.value) || 3;
   const ffsEnabled = document.querySelector('input[name="ffs-mode"]:checked')?.value === "on";
+  const initialHandSize = Number(document.querySelector('input[name="initial-hand-size"]:checked')?.value) === 3 ? 3 : 7;
   try {
     const syncedName = await loadOrSyncUserProfile(currentUser, playerName);
     const allRoomsSnap = await get(ref(db, "rooms"));
@@ -571,6 +580,7 @@ els.nextToWaitingBtn?.addEventListener("click", async () => {
       code,
       maxPlayers,
       ffsEnabled,
+      initialHandSize,
       started: false,
       gameState: null,
       turnOrder: [],
