@@ -34,13 +34,15 @@ export async function claimSingleTabSession(db, uid, sessionId, onConflict) {
 
   let currentInGame = false;
   let released = false;
+  let initialized = false;
 
+  await onDisconnect(presenceRef).remove();
   await set(presenceRef, {
     sessionId,
     updatedAt: now,
     inGame: false
   });
-  await onDisconnect(presenceRef).remove();
+  initialized = true;
 
   const heartbeat = setInterval(() => {
     if (released) return;
@@ -48,7 +50,7 @@ export async function claimSingleTabSession(db, uid, sessionId, onConflict) {
   }, 15000);
 
   const unsubscribe = onValue(presenceRef, (snapshot) => {
-    if (released) return;
+    if (released || !initialized) return;
     const val = snapshot.val();
     if (!val || !val.sessionId) return;
 

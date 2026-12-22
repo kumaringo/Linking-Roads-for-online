@@ -651,6 +651,12 @@ subscribeAuthState(async (user) => {
     return;
   }
 
+  if (sessionLockHandle && currentUser?.uid === user.uid) {
+    syncAccountUi(user, savedAccountName);
+    if (!isInGame) showLobbyStep("login");
+    return;
+  }
+
   const locked = await acquireTabLockForUser(user);
   if (!locked) return;
 
