@@ -1,7 +1,4 @@
-import {
-  ref,
-  runTransaction
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, runTransaction } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 
 /**
  * 試合終了時に最後まで残ったプレイヤーのみ完走回数（必要なら1位回数）を加算する。
@@ -21,10 +18,7 @@ export async function recordCompletedMatchForUid(db, uid, matchId, rank) {
     return {
       ...data,
       appliedMatches: { ...applied, [matchId]: true },
-      stats: {
-        completedMatches,
-        wins
-      }
+      stats: { completedMatches, wins }
     };
   });
 }
