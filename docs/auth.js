@@ -23,6 +23,7 @@ export const db = getDatabase(app);
 export const auth = getAuth(app);
 
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: "select_account" });
 
 export function userRef(uid) {
   return ref(db, `users/${uid}`);
