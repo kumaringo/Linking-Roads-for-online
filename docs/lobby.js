@@ -69,7 +69,7 @@ let currentUser = null, savedAccountName = "", currentRoomCode = null, activePla
 let isInGame = false, startingRoomCode = null, gameStartTimerId = null, unsubscribeRoom = null, authInitialized = false;
 let sessionLockHandle = null;
 let signingOutForLock = false;
-let tabConflictDetected = false;
+let loginInProgress = false;
 let resultCountdownTimerId = null;
 let resultRemainingSec = RESULT_AUTO_RETURN_SEC;
 let resultObserver = null;
@@ -267,21 +267,28 @@ async function blockDuplicateTabLogin(message = "別タブで開いています�
 }
 
 async function acquireTabLockForUser(user) {
+  if (sessionLockHandle && currentUser?.uid === user.uid && sessionLockHandle.sessionId === currentSessionId) {
+    return true;
+  }
+
   releaseTabLock();
-  tabConflictDetected = false;
+  let conflictInThisCall = false;
   let conflictCode = "";
+
   const result = await claimSingleTabSession(db, user.uid, currentSessionId, (msg, meta) => {
-    tabConflictDetected = true;
+    conflictInThisCall = true;
     conflictCode = meta?.code || "";
     const shouldSignOut = conflictCode === "IN_GAME_CONFLICT";
     blockDuplicateTabLogin(msg || "別タブで開いています。", { signOutAuth: shouldSignOut });
   });
-  if (tabConflictDetected || result === false || !result) {
+
+  if (conflictInThisCall || result === false || !result) {
     if (conflictCode !== "IN_GAME_CONFLICT") {
       await blockDuplicateTabLogin("別タブでゲーム中のためログインできません。", { signOutAuth: false });
     }
     return false;
   }
+
   sessionLockHandle = result;
   setAuthLockMessage("");
   return true;
@@ -459,6 +466,7 @@ els.saveAccountNameBtn?.addEventListener("click", async () => {
 });
 
 els.googleLoginBtn?.addEventListener("click", async () => {
+  loginInProgress = true;
   try {
     if (els.authError) els.authError.textContent = "";
     setAuthLockMessage("");
@@ -474,6 +482,7 @@ els.googleLoginBtn?.addEventListener("click", async () => {
     console.error(err);
     if (els.authError) els.authError.textContent = `Googleログインに失敗しました（${err?.code || "unknown"}）。`;
   } finally {
+    loginInProgress = false;
     els.googleLoginBtn.disabled = false;
   }
 });
@@ -631,7 +640,7 @@ els.toggleReadyBtn?.addEventListener("click", async () => {
 
 subscribeAuthState(async (user) => {
   authInitialized = true;
-  if (signingOutForLock) return;
+  if (signingOutForLock || loginInProgress) return;
 
   if (!user) {
     releaseTabLock();
