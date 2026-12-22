@@ -216,7 +216,7 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
   try {
     const host = isRoomHost(room, currentUser, ctx.getActivePlayerName());
     if (host) {
-      const txResult = await runTransaction(roomRef(roomCode), (raw) => {
+      await runTransaction(roomRef(roomCode), (raw) => {
         if (!raw || typeof raw !== "object") return raw;
         const players = normalizePlayersList(raw.players);
         const maxPlayers = Number(raw.maxPlayers) || 0;
@@ -242,29 +242,12 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
         }
         return raw;
       });
-
-      if (!txResult.committed) {
-        const snap = await get(roomRef(roomCode));
-        if (snap.exists()) {
-          const latest = normalizeRoom(snap.val(), roomCode);
-          if (latest && !isSameNameSet(latest.turnOrder, latest.players.map((p) => p.name))) {
-            const shuffled = shuffleNames(latest.players.map((p) => p.name));
-            await update(roomRef(roomCode), {
-              ffsEnabled: Boolean(latest.ffsEnabled),
-              initialHandSize: latest.initialHandSize === 3 ? 3 : 7,
-              started: true,
-              turnOrder: shuffled,
-              activeGamePlayers: latest.activeGamePlayers.length > 0 ? latest.activeGamePlayers : latest.players.map((p) => p.name)
-            });
-          }
-        }
-      }
     }
 
     const snap = await get(roomRef(roomCode));
     if (!snap.exists()) return;
     const finalizedRoom = normalizeRoom(snap.val(), roomCode);
-    if (!finalizedRoom) return;
+    if (!finalizedRoom || !finalizedRoom.started) return;
 
     const lobbyNames = finalizedRoom.players.map((p) => p.name);
     const finalizedOrder = isSameNameSet(finalizedRoom.turnOrder, lobbyNames) ? finalizedRoom.turnOrder : lobbyNames;

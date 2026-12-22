@@ -345,7 +345,7 @@ function renderWaitingRoom(room) {
   const me = room.players.find((p) => (currentUser && p.uid === currentUser.uid) || p.name === activePlayerName);
   const myReady = Boolean(me && me.ready);
   if (els.toggleReadyBtn) {
-    els.toggleReadyBtn.disabled = false;
+    els.toggleReadyBtn.disabled = room.started;
     els.toggleReadyBtn.textContent = myReady ? "準備完了（解除する）" : "準備完了";
     els.toggleReadyBtn.classList.toggle("ready-active", myReady);
   }
@@ -365,16 +365,16 @@ function renderWaitingRoom(room) {
 
   const allReady = areAllPlayersReady(room);
   if (els.waitingReadyStatus) {
-    if (room.started || room.activeGamePlayers.length > 0) els.waitingReadyStatus.textContent = `ゲーム進行中（他プレイヤーの帰還待ち: ${room.activeGamePlayers.length}人）`;
+    if (room.started || room.activeGamePlayers.length > 0) els.waitingReadyStatus.textContent = "ゲームを開始しています...";
     else if (!isFull) els.waitingReadyStatus.textContent = `現在 ${room.players.length}/${maxPlayers}人（準備完了: ${readyCount}人 / 定員が集まり全員準備完了で自動開始）`;
     else if (allReady) els.waitingReadyStatus.textContent = `全員の準備が完了しました（${readyCount}/${maxPlayers}人）。ゲームを開始します...`;
     else els.waitingReadyStatus.textContent = `定員達成（${room.players.length}/${maxPlayers}人）/ 準備完了: ${readyCount}/${maxPlayers}人（全員が押すと自動開始）`;
   }
 
-  if (allReady && !room.started && !isInGame && startingRoomCode !== roomCode) {
-    clearGameStartTimer();
-    const delayMs = isRoomHost(room, currentUser, activePlayerName) ? 150 : 600;
+  if ((allReady || room.started) && !isInGame && startingRoomCode !== roomCode && !gameStartTimerId) {
+    const delayMs = isRoomHost(room, currentUser, activePlayerName) ? 100 : 350;
     gameStartTimerId = setTimeout(() => {
+      gameStartTimerId = null;
       tryStartRoomGame(roomBridgeCtx, roomCode, room);
     }, delayMs);
   }
@@ -619,12 +619,6 @@ els.toggleReadyBtn?.addEventListener("click", async () => {
       players: nextPlayers,
       started: allReady
     });
-
-    const updatedRoom = { ...nextRoom, started: allReady };
-    renderWaitingRoom(updatedRoom);
-    if (allReady) {
-      await tryStartRoomGame(roomBridgeCtx, currentRoomCode, updatedRoom);
-    }
   } catch (err) {
     console.error(err);
   }
