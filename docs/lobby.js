@@ -1,4 +1,3 @@
-
 import { ref, set, get, update, remove, onValue } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 import {
   db,
@@ -10,16 +9,18 @@ import {
 } from "./auth.js";
 import {
   areAllPlayersReady,
+  claimRoomController,
   generateFourDigitCode,
   hasRequiredPlayerCount,
   hasUidInRoom,
   isRoomHost,
   normalizeRoom,
   pruneDisconnectedPlayersFromRoom,
+  releaseRoomControllerIfOwner,
   roomRef,
   tryStartRoomGame
 } from "./lobby-room.js";
-import { createSessionId, claimSingleTabSession } from "./session-lock.js";
+import { createTabId } from "./session-lock.js";
 
 const RESULT_AUTO_RETURN_SEC = 20;
 
@@ -28,7 +29,6 @@ const els = {
   lobbyScreen: document.getElementById("lobby-screen"),
   gameScreen: document.getElementById("game-screen"),
   authStatusText: document.getElementById("auth-status-text"),
-  authTabLockMsg: document.getElementById("auth-tab-lock-msg"),
   authError: document.getElementById("auth-error"),
   stepLogin: document.getElementById("step-login"),
   stepAccountRecord: document.getElementById("step-account-record"),
@@ -65,12 +65,10 @@ const els = {
   returnLobbyBtn: document.getElementById("return-lobby-btn")
 };
 
-const currentSessionId = createSessionId();
+const currentTabId = createTabId();
 
 let currentUser = null, savedAccountName = "", currentRoomCode = null, activePlayerName = null;
 let isInGame = false, startingRoomCode = null, gameStartTimerId = null, unsubscribeRoom = null, authInitialized = false;
-let sessionLockHandle = null;
-let signingOutForLock = false;
 let loginInProgress = false;
 let lobbyButtonsLocked = false;
 let resultCountdownTimerId = null;
@@ -98,21 +96,6 @@ function clearResultAutoReturnTimer() {
   }
   resultRemainingSec = RESULT_AUTO_RETURN_SEC;
   if (els.resultAutoReturnNotice) els.resultAutoReturnNotice.textContent = "";
-}
-
-function releaseTabLock() {
-  if (sessionLockHandle && typeof sessionLockHandle.release === "function") {
-    try {
-      sessionLockHandle.release();
-    } catch (err) {
-      console.error(err);
-    }
-  }
-  sessionLockHandle = null;
-}
-
-function setAuthLockMessage(msg) {
-  if (els.authTabLockMsg) els.authTabLockMsg.textContent = msg || "";
 }
 
 function setLobbyButtonsLocked(locked, reason = "") {
@@ -156,7 +139,7 @@ async function refreshLobbyLockByUid(uid) {
     if (existingRoom && !currentRoomCode) {
       setLobbyButtonsLocked(
         true,
-        `このアカウント（UID）はルーム「${existingRoom.code}」に参加中のため、閲覧のみ可能です（操作ロック中）。`
+        `このアカウントはルーム「${existingRoom.code}」に参加中のため操作ロック中です。`
       );
       return true;
     }
@@ -174,7 +157,6 @@ function setScreen(screenName) {
   els.gameScreen?.classList.toggle("active", screenName === "game");
   document.body.classList.toggle("in-game", screenName === "game");
   if (screenName !== "game") clearResultAutoReturnTimer();
-  sessionLockHandle?.setInGame(screenName === "game");
 }
 
 function showLobbyStep(stepName) {
@@ -193,7 +175,7 @@ function showLobbyStep(stepName) {
   if (els.stepSettings) els.stepSettings.style.display = stepName === "settings" ? "block" : "none";
   if (els.stepWaiting) els.stepWaiting.style.display = stepName === "waiting" ? "block" : "none";
   if (lobbyButtonsLocked) {
-    setLobbyButtonsLocked(true, els.lobbyError?.textContent || "別セッションで入室中のため操作できません。");
+    setLobbyButtonsLocked(true, els.lobbyError?.textContent || "別タブで入室中のため操作できません。");
   }
 }
 
@@ -307,53 +289,8 @@ function syncAccountUi(user, displayName = "") {
   if (els.lobbyError && !lobbyButtonsLocked) els.lobbyError.textContent = "";
 }
 
-async function blockDuplicateTabLogin(message = "別タブで開いています。", { signOutAuth = false } = {}) {
-  if (signingOutForLock) return;
-  signingOutForLock = true;
-  try {
-    releaseTabLock();
-    if (currentRoomCode) await leaveCurrentRoom();
-    currentUser = null;
-    syncAccountUi(null);
-    setAuthLockMessage(message);
-    setScreen("auth");
-    if (signOutAuth) await signOutGoogle();
-  } catch (err) {
-    console.error(err);
-  } finally {
-    signingOutForLock = false;
-  }
-}
-
-async function acquireTabLockForUser(user) {
-  if (sessionLockHandle && currentUser?.uid === user.uid && sessionLockHandle.sessionId === currentSessionId) {
-    return true;
-  }
-
-  releaseTabLock();
-  let conflictInThisCall = false;
-  let conflictCode = "";
-
-  const result = await claimSingleTabSession(db, user.uid, currentSessionId, (msg, meta) => {
-    conflictInThisCall = true;
-    conflictCode = meta?.code || "";
-    const shouldSignOut = conflictCode === "IN_GAME_CONFLICT";
-    blockDuplicateTabLogin(msg || "別タブで開いています。", { signOutAuth: shouldSignOut });
-  });
-
-  if (conflictInThisCall || result === false || !result) {
-    if (conflictCode !== "IN_GAME_CONFLICT") {
-      await blockDuplicateTabLogin("別タブでゲーム中のためログインできません。", { signOutAuth: false });
-    }
-    return false;
-  }
-
-  sessionLockHandle = result;
-  setAuthLockMessage("");
-  return true;
-}
-
 const roomBridgeCtx = {
+  getTabId: () => currentTabId,
   getCurrentUser: () => currentUser,
   getSavedAccountName: () => savedAccountName,
   getActivePlayerName: () => activePlayerName,
@@ -361,10 +298,7 @@ const roomBridgeCtx = {
   getStartingRoomCode: () => startingRoomCode,
   clearGameStartTimer,
   setGameSessionState: (patch) => {
-    if ("isInGame" in patch) {
-      isInGame = Boolean(patch.isInGame);
-      sessionLockHandle?.setInGame(isInGame);
-    }
+    if ("isInGame" in patch) isInGame = Boolean(patch.isInGame);
     if ("startingRoomCode" in patch) startingRoomCode = patch.startingRoomCode;
   },
   clearCurrentRoom: () => {
@@ -459,8 +393,10 @@ async function leaveCurrentRoom() {
   activePlayerName = null;
   isInGame = false;
   startingRoomCode = null;
-  sessionLockHandle?.setInGame(false);
   detachRoomListener();
+  if (targetCode) {
+    await releaseRoomControllerIfOwner(targetCode, currentTabId);
+  }
   if (targetCode && (targetUid || targetName)) {
     try {
       const snap = await get(roomRef(targetCode));
@@ -479,6 +415,7 @@ async function leaveCurrentRoom() {
               updates.started = false;
               updates.gameState = null;
               updates.turnOrder = [];
+              updates.controller = null;
             }
             await update(roomRef(targetCode), updates);
           }
@@ -531,10 +468,8 @@ els.googleLoginBtn?.addEventListener("click", async () => {
   loginInProgress = true;
   try {
     if (els.authError) els.authError.textContent = "";
-    setAuthLockMessage("");
     els.googleLoginBtn.disabled = true;
     const { user, displayName } = await signInWithGoogle();
-    await acquireTabLockForUser(user);
     currentUser = user;
     syncAccountUi(user, displayName);
     await refreshMatchRecordUi(user.uid);
@@ -553,12 +488,10 @@ els.googleLogoutBtn?.addEventListener("click", async () => {
   if (lobbyButtonsLocked) return;
   try {
     els.googleLogoutBtn.disabled = true;
-    releaseTabLock();
     await leaveCurrentRoom();
     await signOutGoogle();
     currentUser = null;
     setLobbyButtonsLocked(false);
-    setAuthLockMessage("");
     syncAccountUi(null);
     setScreen("auth");
   } catch (err) {
@@ -641,6 +574,7 @@ els.confirmJoinBtn?.addEventListener("click", async () => {
       nextPlayers = [...targetRoom.players, { uid: currentUser.uid, name: playerName, ready: false }];
       await update(roomRef(code), { players: nextPlayers, started: false });
     }
+    await claimRoomController(code, currentUser.uid, currentTabId, { forceTakeover: false });
     activePlayerName = playerName;
     currentRoomCode = code;
     if (els.joinError) els.joinError.textContent = "";
@@ -671,6 +605,7 @@ els.nextToWaitingBtn?.addEventListener("click", async () => {
       initialHandSize,
       started: false,
       gameState: null,
+      controller: { uid: currentUser.uid, tabId: currentTabId, lastActionAt: Date.now() },
       turnOrder: [],
       activeGamePlayers: [],
       players: [{ uid: currentUser.uid, name: syncedName, ready: false }],
@@ -705,7 +640,8 @@ els.toggleReadyBtn?.addEventListener("click", async () => {
 
     await update(roomRef(currentRoomCode), {
       players: nextPlayers,
-      started: allReady
+      started: allReady,
+      controller: { uid: currentUser.uid, tabId: currentTabId, lastActionAt: Date.now() }
     });
   } catch (err) {
     console.error(err);
@@ -714,10 +650,9 @@ els.toggleReadyBtn?.addEventListener("click", async () => {
 
 subscribeAuthState(async (user) => {
   authInitialized = true;
-  if (signingOutForLock || loginInProgress) return;
+  if (loginInProgress) return;
 
   if (!user) {
-    releaseTabLock();
     if (currentRoomCode) await leaveCurrentRoom();
     currentUser = null;
     setLobbyButtonsLocked(false);
@@ -726,14 +661,6 @@ subscribeAuthState(async (user) => {
     return;
   }
 
-  if (sessionLockHandle && currentUser?.uid === user.uid) {
-    syncAccountUi(user, savedAccountName);
-    await refreshLobbyLockByUid(user.uid);
-    if (!isInGame) showLobbyStep("login");
-    return;
-  }
-
-  await acquireTabLockForUser(user);
   currentUser = user;
   try {
     const syncedName = await loadOrSyncUserProfile(currentUser);

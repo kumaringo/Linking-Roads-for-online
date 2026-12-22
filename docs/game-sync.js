@@ -30,10 +30,13 @@ export function createGameSyncController(ctx) {
   let roomCode = "";
   let playerName = "";
   let unsubscribeGameState = null;
+  let unsubscribeController = null;
   let disconnectRef = null;
 
   function persist(state) {
     if (!dbInstance || !roomCode) return;
+    if (typeof ctx.canWriteController === "function" && !ctx.canWriteController()) return;
+
     const players = ctx.getAllPlayers();
     const serializedHands = {};
     for (const name of players) {
@@ -44,28 +47,40 @@ export function createGameSyncController(ctx) {
       if (entry) serializedBoard[k] = { gx: entry.gx, gy: entry.gy, card: serializeCard(entry.card) };
     }
 
-    update(ref(dbInstance, `rooms/${roomCode}/gameState`), {
-      turnOrder: Array.isArray(state.turnOrder) && state.turnOrder.length > 0 ? state.turnOrder : players,
-      sharedDeck: state.sharedDeck.map(serializeCard),
-      handsByPlayer: serializedHands,
-      boardCells: serializedBoard,
-      currentTurnIndex: state.currentTurnIndex,
-      hasDrawnThisTurn: state.hasDrawnThisTurn,
-      pendingPenaltyCount: state.pendingPenaltyCount,
-      lastConnectorName: state.lastConnectorName || "",
-      lastPlacedCell: state.lastPlacedCell ? { gx: state.lastPlacedCell.gx, gy: state.lastPlacedCell.gy } : null,
-      boardResetNotice: state.boardResetNotice || "",
-      consecutivePassCount: state.consecutivePassCount,
-      firstPassPlayerName: state.firstPassPlayerName || "",
-      finishedOrder: state.finishedOrder,
-      rankings: state.rankings,
-      isGameFinished: state.isGameFinished,
-      finishReason: state.finishReason || "",
-      resetPhase: state.resetPhase,
-      resetTargetPlayer: state.resetTargetPlayer || "",
-      selectedResetCardUid: state.selectedResetCardUid || "",
-      disconnectedPlayers: state.disconnectedPlayers
-    }).catch((err) => console.error("Firebase sync error:", err));
+    const now = Date.now();
+    const updates = {
+      [`rooms/${roomCode}/gameState`]: {
+        turnOrder: Array.isArray(state.turnOrder) && state.turnOrder.length > 0 ? state.turnOrder : players,
+        sharedDeck: state.sharedDeck.map(serializeCard),
+        handsByPlayer: serializedHands,
+        boardCells: serializedBoard,
+        currentTurnIndex: state.currentTurnIndex,
+        hasDrawnThisTurn: state.hasDrawnThisTurn,
+        pendingPenaltyCount: state.pendingPenaltyCount,
+        lastConnectorName: state.lastConnectorName || "",
+        lastPlacedCell: state.lastPlacedCell ? { gx: state.lastPlacedCell.gx, gy: state.lastPlacedCell.gy } : null,
+        boardResetNotice: state.boardResetNotice || "",
+        consecutivePassCount: state.consecutivePassCount,
+        firstPassPlayerName: state.firstPassPlayerName || "",
+        finishedOrder: state.finishedOrder,
+        rankings: state.rankings,
+        isGameFinished: state.isGameFinished,
+        finishReason: state.finishReason || "",
+        resetPhase: state.resetPhase,
+        resetTargetPlayer: state.resetTargetPlayer || "",
+        selectedResetCardUid: state.selectedResetCardUid || "",
+        disconnectedPlayers: state.disconnectedPlayers
+      }
+    };
+    if (ctx.playerUid && ctx.tabId) {
+      updates[`rooms/${roomCode}/controller`] = {
+        uid: ctx.playerUid,
+        tabId: ctx.tabId,
+        lastActionAt: now
+      };
+    }
+
+    update(ref(dbInstance), updates).catch((err) => console.error("Firebase sync error:", err));
   }
 
   function releaseDisconnect() {
@@ -81,6 +96,10 @@ export function createGameSyncController(ctx) {
       unsubscribeGameState();
       unsubscribeGameState = null;
     }
+    if (typeof unsubscribeController === "function") {
+      unsubscribeController();
+      unsubscribeController = null;
+    }
   }
 
   async function connect(config, onInitialMissing) {
@@ -92,6 +111,17 @@ export function createGameSyncController(ctx) {
 
     disconnectRef = ref(dbInstance, `rooms/${roomCode}/gameState/disconnectedPlayers/${playerName}`);
     onDisconnect(disconnectRef).set(true).catch((err) => console.error("onDisconnect error:", err));
+
+    const ctrlRef = ref(dbInstance, `rooms/${roomCode}/controller`);
+    const ctrlSnap = await get(ctrlRef);
+    if (ctrlSnap.exists() && typeof ctx.onControllerChange === "function") {
+      ctx.onControllerChange(ctrlSnap.val());
+    }
+    unsubscribeController = onValue(ctrlRef, (s) => {
+      if (ctx.isSessionActive() && typeof ctx.onControllerChange === "function") {
+        ctx.onControllerChange(s.exists() ? s.val() : null);
+      }
+    });
 
     const targetRef = ref(dbInstance, `rooms/${roomCode}/gameState`);
     const snap = await get(targetRef);

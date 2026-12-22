@@ -1,8 +1,10 @@
 import { ref, get, update, remove, runTransaction } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 import { db, getGoogleDefaultName } from "./auth.js";
 import { mountGameScreen } from "./game.js";
+import { CONTROLLER_IDLE_MS, isControllerStale } from "./session-lock.js";
 
 export const roomRef = (code) => ref(db, `rooms/${code}`);
+export const controllerRef = (code) => ref(db, `rooms/${code}/controller`);
 
 export const hasRequiredPlayerCount = (room) =>
   Boolean(room && Array.isArray(room.players) && room.maxPlayers > 0 && room.players.length === room.maxPlayers);
@@ -75,6 +77,7 @@ export function normalizeRoom(rawRoom, fallbackCode = "") {
     initialHandSize,
     started: Boolean(rawRoom.started),
     gameState: rawRoom.gameState || null,
+    controller: rawRoom.controller && typeof rawRoom.controller === "object" ? rawRoom.controller : null,
     turnOrder,
     activeGamePlayers,
     players,
@@ -82,6 +85,43 @@ export function normalizeRoom(rawRoom, fallbackCode = "") {
     disconnectedSet,
     createdAt: Number(rawRoom.createdAt) || Date.now()
   };
+}
+
+export async function claimRoomController(roomCode, uid, tabId, { forceTakeover = false } = {}) {
+  if (!roomCode || !uid || !tabId) return { ok: false, reason: "INVALID_ARGS" };
+  const now = Date.now();
+  const tx = await runTransaction(controllerRef(roomCode), (curr) => {
+    const stale = isControllerStale(curr, now, CONTROLLER_IDLE_MS);
+    const sameOwner = curr && curr.uid === uid && curr.tabId === tabId;
+    if (!curr || sameOwner || stale || forceTakeover) {
+      return {
+        uid,
+        tabId,
+        lastActionAt: now
+      };
+    }
+    return curr;
+  });
+  const finalCtrl = tx.snapshot?.val() || null;
+  const acquired = Boolean(tx.committed && finalCtrl && finalCtrl.uid === uid && finalCtrl.tabId === tabId);
+  return { ok: acquired, controller: finalCtrl };
+}
+
+export async function touchRoomController(roomCode, uid, tabId) {
+  if (!roomCode || !uid || !tabId) return false;
+  const snap = await get(controllerRef(roomCode));
+  const curr = snap.val();
+  if (!curr || curr.uid !== uid || curr.tabId !== tabId) return false;
+  await update(controllerRef(roomCode), { lastActionAt: Date.now() });
+  return true;
+}
+
+export async function releaseRoomControllerIfOwner(roomCode, tabId) {
+  if (!roomCode || !tabId) return;
+  await runTransaction(controllerRef(roomCode), (curr) => {
+    if (curr && curr.tabId === tabId) return null;
+    return curr;
+  }).catch(() => {});
 }
 
 export function generateFourDigitCode(existingRoomsObj = {}) {
@@ -118,6 +158,7 @@ export async function pruneDisconnectedPlayersFromRoom(roomCode, room) {
       updates.started = false;
       updates.gameState = null;
       updates.turnOrder = [];
+      updates.controller = null;
     }
     await update(roomRef(roomCode), updates);
   } catch (err) {
@@ -128,6 +169,9 @@ export async function pruneDisconnectedPlayersFromRoom(roomCode, room) {
 export async function enterGameSession(ctx, roomCode, room, playerName, turnOrder) {
   const currentUser = ctx.getCurrentUser();
   if (!currentUser) return;
+  const tabId = ctx.getTabId();
+  await claimRoomController(roomCode, currentUser.uid, tabId, { forceTakeover: false });
+
   ctx.clearGameStartTimer?.();
   ctx.setGameSessionState({ isInGame: true, startingRoomCode: roomCode });
   ctx.setScreen("game");
@@ -139,6 +183,7 @@ export async function enterGameSession(ctx, roomCode, room, playerName, turnOrde
     db,
     roomCode,
     playerUid: currentUser.uid,
+    tabId,
     playerName,
     maxPlayers: room.maxPlayers,
     ffsEnabled: Boolean(room.ffsEnabled),
@@ -179,6 +224,7 @@ export async function enterGameSession(ctx, roomCode, room, playerName, turnOrde
             await update(roomRef(roomCode), {
               started: false,
               gameState: null,
+              controller: null,
               turnOrder: [],
               activeGamePlayers: [],
               players: resetLobbyPlayers
@@ -246,6 +292,9 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
         raw.started = true;
         raw.turnOrder = nextOrder;
         raw.activeGamePlayers = nextActive.length > 0 ? nextActive : names;
+        if (!raw.controller) {
+          raw.controller = { uid: currentUser.uid, tabId: ctx.getTabId(), lastActionAt: Date.now() };
+        }
         if (raw.gameState && typeof raw.gameState === "object") {
           raw.gameState.turnOrder = nextOrder;
           raw.gameState.ffsEnabled = ffsFlag;
@@ -270,4 +319,3 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
     if (!ctx.isInGame()) ctx.setGameSessionState({ startingRoomCode: null });
   }
 }
-
