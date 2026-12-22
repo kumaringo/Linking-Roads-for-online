@@ -1,4 +1,3 @@
-// session-lock.js
 import {
   get,
   onValue,
@@ -91,6 +90,8 @@ export function createRemoteSessionCoordinator({
         reason: "signed_out",
         ownerSessionId: "",
         ownerDevice: "",
+        route: "auth",
+        roomCode: null,
         epoch: 0,
         lease: null,
         isSyncing
@@ -104,6 +105,8 @@ export function createRemoteSessionCoordinator({
         reason: isSyncing ? "syncing" : "unclaimed",
         ownerSessionId: "",
         ownerDevice: "",
+        route: currentRoute,
+        roomCode: currentRoomCode,
         epoch: 0,
         lease: null,
         isSyncing
@@ -119,6 +122,8 @@ export function createRemoteSessionCoordinator({
       reason: isOwner ? (isSyncing ? "syncing" : "owner") : expired ? "expired" : "locked_by_other",
       ownerSessionId: latestLease.sessionId,
       ownerDevice: latestLease.deviceLabel || "他端末",
+      route: latestLease.route || "lobby",
+      roomCode: latestLease.roomCode || null,
       epoch: Number(latestLease.epoch || 0),
       lease: latestLease,
       isSyncing
@@ -128,11 +133,14 @@ export function createRemoteSessionCoordinator({
   function emitSnapshot() {
     const snap = computeSnapshot();
     const key = JSON.stringify({
+      uid: currentUid,
       locked: snap.locked,
       canOperate: snap.canOperate,
       canTakeover: snap.canTakeover,
       reason: snap.reason,
       ownerSessionId: snap.ownerSessionId,
+      route: snap.route,
+      roomCode: snap.roomCode,
       epoch: snap.epoch,
       isSyncing: snap.isSyncing
     });
@@ -295,17 +303,18 @@ export function createRemoteSessionCoordinator({
           sessionId: tabId,
           deviceLabel,
           epoch: nextEpoch,
-          route: targetRoute,
-          roomCode: targetRoomCode,
+          route: curr.route || targetRoute,
+          roomCode: curr.roomCode ?? targetRoomCode,
           updatedAt: t,
           expiresAt: t + ttlMs
         };
       });
       committed = Boolean(tx.committed && tx.snapshot?.val()?.sessionId === tabId);
       if (committed) {
-        latestLease = tx.snapshot.val();
-        currentRoute = targetRoute;
-        currentRoomCode = targetRoomCode;
+        const committedLease = tx.snapshot.val();
+        latestLease = committedLease;
+        currentRoute = committedLease.route || targetRoute;
+        currentRoomCode = committedLease.roomCode ?? null;
         lastActivityAt = Date.now();
         scheduleIdleLogout();
       }
@@ -387,13 +396,16 @@ export function createRemoteSessionCoordinator({
       latestLease = snap.exists() ? snap.val() : null;
       const snapshot = emitSnapshot();
 
-      if (latestLease && latestLease.route === "game" && latestLease.roomCode) {
-        const navKey = `${latestLease.epoch || 0}:${latestLease.route}:${latestLease.roomCode}:${latestLease.sessionId}`;
+      if (latestLease && latestLease.sessionId) {
+        const route = latestLease.route || "lobby";
+        const roomCode = latestLease.roomCode ? String(latestLease.roomCode) : null;
+        const navKey = `${currentUid}:${latestLease.epoch || 0}:${route}:${roomCode || ""}:${latestLease.sessionId}`;
         if (navKey !== lastNavigatedKey) {
           lastNavigatedKey = navKey;
           onAutoNavigate?.({
-            route: latestLease.route,
-            roomCode: String(latestLease.roomCode),
+            uid: currentUid,
+            route,
+            roomCode,
             epoch: Number(latestLease.epoch || 0),
             isOwner: latestLease.sessionId === tabId,
             snapshot
@@ -485,4 +497,3 @@ export async function claimRoomController(
   const finalCtrl = tx.snapshot?.val() || null;
   return { ok: Boolean(tx.committed && finalCtrl?.tabId === tabId), controller: finalCtrl };
 }
-

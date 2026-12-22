@@ -77,6 +77,7 @@ let sessionLocked = false;
 let sessionCanTakeover = false;
 let sessionLockReason = "";
 let sessionEpoch = 0;
+let isApplyingRemoteRoute = false;
 let takeoverLobbyBtnEl = null;
 let resultCountdownTimerId = null;
 let resultRemainingSec = RESULT_AUTO_RETURN_SEC;
@@ -99,22 +100,67 @@ const sessionCoordinator = createRemoteSessionCoordinator({
         ? "通信同期中のため操作を一時停止しています。"
         : "";
     applySessionLockUi();
-    if (!sessionLocked && currentRoomCode && !isInGame) {
-      void claimRoomController(db, currentRoomCode, currentUser?.uid || "", currentTabId, {
+    if (!sessionLocked && currentRoomCode && !isInGame && currentUser?.uid) {
+      void claimRoomController(db, currentRoomCode, currentUser.uid, currentTabId, {
         forceTakeover: false,
         epoch: sessionEpoch || 1
       });
     }
   },
-  onAutoNavigate: async ({ route, roomCode, epoch, isOwner }) => {
-    if (route !== "game" || !roomCode || !currentUser) return;
-    if (isInGame && currentRoomCode === roomCode) return;
-    await joinGameRoomFromSession(roomCode, epoch, isOwner);
+  onAutoNavigate: async ({ uid, route, roomCode, epoch, isOwner }) => {
+    if (!currentUser || uid !== currentUser.uid) return;
+    await applyRemoteRoute({ route, roomCode, epoch, isOwner });
   },
   onIdleLogout: async () => {
     await performLogout(true);
   }
 });
+
+async function applyRemoteRoute({ route, roomCode, epoch, isOwner }) {
+  if (!currentUser || isApplyingRemoteRoute) return;
+  isApplyingRemoteRoute = true;
+  try {
+    if (route === "game" && roomCode) {
+      if (isInGame && currentRoomCode === roomCode) return;
+      await joinGameRoomFromSession(roomCode, epoch, isOwner);
+      return;
+    }
+
+    if (route === "waiting" && roomCode) {
+      const snap = await get(roomRef(roomCode));
+      if (!snap.exists()) {
+        currentRoomCode = null;
+        showLobbyStep("login", { syncRemote: false });
+        return;
+      }
+      const room = normalizeRoom(snap.val(), roomCode);
+      if (!room) return;
+      currentRoomCode = roomCode;
+      activePlayerName = activePlayerName || savedAccountName || getGoogleDefaultName(currentUser);
+      attachRoomListener(roomCode);
+      renderWaitingRoom(room);
+      showLobbyStep("waiting", { syncRemote: false });
+      return;
+    }
+
+    if (currentRoomCode && !roomCode) {
+      clearGameStartTimer();
+      detachRoomListener();
+      currentRoomCode = null;
+      isInGame = false;
+      startingRoomCode = null;
+    }
+
+    if (route === "account" || route === "join" || route === "settings" || route === "login") {
+      showLobbyStep(route, { syncRemote: false });
+      return;
+    }
+
+    showLobbyStep("login", { syncRemote: false });
+  } finally {
+    isApplyingRemoteRoute = false;
+  }
+}
 
 function ensureLobbyTakeoverButton() {
   if (takeoverLobbyBtnEl || !els.lobbyError?.parentElement) return takeoverLobbyBtnEl;
@@ -134,11 +180,21 @@ function ensureLobbyTakeoverButton() {
         route: isInGame ? "game" : "lobby",
         roomCode: currentRoomCode
       });
-      if (res.ok && currentRoomCode) {
-        await claimRoomController(db, currentRoomCode, currentUser.uid, currentTabId, {
-          forceTakeover: true,
-          epoch: res.epoch || 1
+      if (res.ok) {
+        const nextRoute = res.lease?.route || (isInGame ? "game" : "lobby");
+        const nextRoomCode = res.lease?.roomCode || currentRoomCode || null;
+        await applyRemoteRoute({
+          route: nextRoute,
+          roomCode: nextRoomCode,
+          epoch: res.epoch || 1,
+          isOwner: true
         });
+        if (nextRoomCode) {
+          await claimRoomController(db, nextRoomCode, currentUser.uid, currentTabId, {
+            forceTakeover: true,
+            epoch: res.epoch || 1
+          });
+        }
       }
     } finally {
       btn.disabled = false;
@@ -231,7 +287,7 @@ function clearResultAutoReturnTimer() {
   if (els.resultAutoReturnNotice) els.resultAutoReturnNotice.textContent = "";
 }
 
-function setScreen(screenName) {
+function setScreen(screenName, { syncRemote = true } = {}) {
   els.authScreen?.classList.toggle("active", screenName === "auth");
   els.lobbyScreen?.classList.toggle("active", screenName === "lobby");
   els.gameScreen?.classList.toggle("active", screenName === "game");
@@ -244,17 +300,19 @@ function setScreen(screenName) {
     : els.stepWaiting?.style.display === "block" ? "waiting"
     : "login";
   const route = screenName === "game" ? "game" : activeStep;
-  void sessionCoordinator.syncRoute(route, currentRoomCode);
+  if (syncRemote && !sessionLocked && !isApplyingRemoteRoute) {
+    void sessionCoordinator.syncRoute(route, currentRoomCode);
+  }
   applySessionLockUi();
 }
 
-function showLobbyStep(stepName) {
+function showLobbyStep(stepName, { syncRemote = true } = {}) {
   clearGameStartTimer();
   isInGame = false;
   startingRoomCode = null;
   clearResultAutoReturnTimer();
   if (!currentUser) {
-    setScreen("auth");
+    setScreen("auth", { syncRemote: false });
     return;
   }
   if (els.stepLogin) els.stepLogin.style.display = stepName === "login" ? "block" : "none";
@@ -262,7 +320,7 @@ function showLobbyStep(stepName) {
   if (els.stepJoin) els.stepJoin.style.display = stepName === "join" ? "block" : "none";
   if (els.stepSettings) els.stepSettings.style.display = stepName === "settings" ? "block" : "none";
   if (els.stepWaiting) els.stepWaiting.style.display = stepName === "waiting" ? "block" : "none";
-  setScreen("lobby");
+  setScreen("lobby", { syncRemote });
 }
 
 function returnToLobbyFromResult() {
@@ -316,7 +374,7 @@ function setupResultOverlayWatcher() {
 
 function requireSignedInUser() {
   if (!currentUser) {
-    setScreen("auth");
+    setScreen("auth", { syncRemote: false });
     if (els.authError) els.authError.textContent = "先にGoogleアカウントでログインしてください。";
     return null;
   }
@@ -395,7 +453,7 @@ async function joinGameRoomFromSession(roomCode, epoch = 0, isOwner = false) {
   isInGame = true;
   startingRoomCode = null;
   attachRoomListener(roomCode);
-  setScreen("game");
+  setScreen("game", { syncRemote: false });
 
   const { mountGameScreen } = await import("./game.js");
   await mountGameScreen({
@@ -546,7 +604,7 @@ async function performLogout(isAuto = false) {
     if (isAuto && els.authError) {
       els.authError.textContent = "5分間操作がなかったため自動ログアウトしました。";
     }
-    setScreen("auth");
+    setScreen("auth", { syncRemote: false });
   } catch (err) {
     console.error(err);
   }
@@ -601,7 +659,16 @@ els.googleLoginBtn?.addEventListener("click", async () => {
     sessionEpoch = Number(claimed.epoch || 1);
     syncAccountUi(user, displayName);
     await refreshMatchRecordUi(user.uid);
-    showLobbyStep("login");
+    if (claimed.lease?.route && claimed.lease.route !== "lobby") {
+      await applyRemoteRoute({
+        route: claimed.lease.route,
+        roomCode: claimed.lease.roomCode || null,
+        epoch: sessionEpoch,
+        isOwner: claimed.lease.sessionId === currentTabId
+      });
+    } else {
+      showLobbyStep("login");
+    }
   } catch (err) {
     console.error(err);
     if (els.authError) els.authError.textContent = `Googleログインに失敗しました（${err?.code || "unknown"}）。`;
@@ -787,7 +854,7 @@ subscribeAuthState(async (user) => {
     currentUser = null;
     sessionCoordinator.bindUser("");
     syncAccountUi(null);
-    setScreen("auth");
+    setScreen("auth", { syncRemote: false });
     return;
   }
   currentUser = user;
@@ -800,10 +867,18 @@ subscribeAuthState(async (user) => {
     syncAccountUi(currentUser);
   }
   await refreshMatchRecordUi(currentUser.uid);
-  if (!isInGame) showLobbyStep("login");
+  const snap = sessionCoordinator.getSnapshot();
+  if (snap.route && snap.route !== "auth") {
+    await applyRemoteRoute({
+      route: snap.route,
+      roomCode: snap.roomCode,
+      epoch: snap.epoch,
+      isOwner: !snap.locked
+    });
+  } else if (!isInGame) {
+    showLobbyStep("login", { syncRemote: false });
+  }
 });
 
 setupResultOverlayWatcher();
-setScreen("auth");
-
-
+setScreen("auth", { syncRemote: false });
