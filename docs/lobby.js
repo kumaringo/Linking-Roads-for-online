@@ -248,7 +248,7 @@ function syncAccountUi(user, displayName = "") {
   if (els.lobbyError) els.lobbyError.textContent = "";
 }
 
-async function blockDuplicateTabLogin(message = "別タブで開いています。") {
+async function blockDuplicateTabLogin(message = "別タブで開いています。", { signOutAuth = false } = {}) {
   if (signingOutForLock) return;
   signingOutForLock = true;
   try {
@@ -258,7 +258,7 @@ async function blockDuplicateTabLogin(message = "別タブで開いています�
     syncAccountUi(null);
     setAuthLockMessage(message);
     setScreen("auth");
-    await signOutGoogle();
+    if (signOutAuth) await signOutGoogle();
   } catch (err) {
     console.error(err);
   } finally {
@@ -269,12 +269,17 @@ async function blockDuplicateTabLogin(message = "別タブで開いています�
 async function acquireTabLockForUser(user) {
   releaseTabLock();
   tabConflictDetected = false;
-  const result = await claimSingleTabSession(db, user.uid, currentSessionId, (msg) => {
+  let conflictCode = "";
+  const result = await claimSingleTabSession(db, user.uid, currentSessionId, (msg, meta) => {
     tabConflictDetected = true;
-    blockDuplicateTabLogin(msg || "別タブで開いています。");
+    conflictCode = meta?.code || "";
+    const shouldSignOut = conflictCode === "IN_GAME_CONFLICT";
+    blockDuplicateTabLogin(msg || "別タブで開いています。", { signOutAuth: shouldSignOut });
   });
   if (tabConflictDetected || result === false || !result) {
-    await blockDuplicateTabLogin("別タブでゲーム中のためログインできません。");
+    if (conflictCode !== "IN_GAME_CONFLICT") {
+      await blockDuplicateTabLogin("別タブでゲーム中のためログインできません。", { signOutAuth: false });
+    }
     return false;
   }
   sessionLockHandle = result;
