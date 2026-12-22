@@ -55,10 +55,13 @@ export function normalizeRoom(rawRoom, fallbackCode = "") {
   const rawTurnOrder = rawRoom.gameState?.turnOrder ?? rawRoom.turnOrder;
   const turnOrder = toStringArray(rawTurnOrder).filter((n) => !disconnectedSet.has(n));
   const ffsEnabled = Boolean(rawRoom.ffsEnabled ?? rawRoom.gameState?.ffsEnabled);
+  const rawHandSize = Number(rawRoom.initialHandSize ?? rawRoom.gameState?.initialHandSize);
+  const initialHandSize = rawHandSize === 3 ? 3 : 7;
   return {
     code: rawRoom.code || fallbackCode,
     maxPlayers: Number(rawRoom.maxPlayers) || 0,
     ffsEnabled,
+    initialHandSize,
     started: Boolean(rawRoom.started),
     gameState: rawRoom.gameState || null,
     turnOrder,
@@ -114,6 +117,7 @@ export async function pruneDisconnectedPlayersFromRoom(roomCode, room) {
 export async function enterGameSession(ctx, roomCode, room, playerName, turnOrder) {
   const currentUser = ctx.getCurrentUser();
   if (!currentUser) return;
+  ctx.clearGameStartTimer?.();
   ctx.setGameSessionState({ isInGame: true, startingRoomCode: roomCode });
   ctx.setScreen("game");
 
@@ -127,27 +131,38 @@ export async function enterGameSession(ctx, roomCode, room, playerName, turnOrde
     playerName,
     maxPlayers: room.maxPlayers,
     ffsEnabled: Boolean(room.ffsEnabled),
+    initialHandSize: room.initialHandSize === 3 ? 3 : 7,
     players: resolvedOrder,
     turnOrder: resolvedOrder,
     onExitToLobby: async () => {
       const user = ctx.getCurrentUser();
       if (!user) {
+        ctx.clearGameStartTimer?.();
+        ctx.setGameSessionState({ isInGame: false, startingRoomCode: null });
         ctx.setScreen("auth");
         return;
       }
+
+      ctx.clearGameStartTimer?.();
+      ctx.setGameSessionState({ isInGame: false, startingRoomCode: null });
+
       let shouldShowWaiting = false;
+      let latestAfter = null;
+
       try {
         const snap = await get(roomRef(roomCode));
         if (snap.exists()) {
           const latest = normalizeRoom(snap.val(), roomCode);
+          const basePlayers = latest ? latest.players : room.players;
+          const resetLobbyPlayers = basePlayers.map((p) => ({ ...p, ready: false }));
           const remainingGame = (latest ? latest.activeGamePlayers : lobbyNames).filter(
             (n) => n !== playerName && !latest?.disconnectedSet?.has(n)
           );
-          const remainingLobby = (latest ? latest.players : room.players).map((p) => ({ ...p, ready: false }));
           const remainingTurnOrder = (latest?.turnOrder || resolvedOrder).filter((n) =>
-            remainingLobby.some((p) => p.name === n)
+            resetLobbyPlayers.some((p) => p.name === n)
           );
-          if (remainingLobby.length === 0) {
+
+          if (resetLobbyPlayers.length === 0) {
             await remove(roomRef(roomCode));
           } else if (remainingGame.length === 0) {
             await update(roomRef(roomCode), {
@@ -155,7 +170,7 @@ export async function enterGameSession(ctx, roomCode, room, playerName, turnOrde
               gameState: null,
               turnOrder: [],
               activeGamePlayers: [],
-              players: remainingLobby
+              players: resetLobbyPlayers
             });
             shouldShowWaiting = true;
           } else {
@@ -163,30 +178,30 @@ export async function enterGameSession(ctx, roomCode, room, playerName, turnOrde
               started: true,
               turnOrder: remainingTurnOrder,
               activeGamePlayers: remainingGame,
-              players: remainingLobby
+              players: resetLobbyPlayers
             });
             shouldShowWaiting = true;
+          }
+
+          if (shouldShowWaiting) {
+            const snapAfter = await get(roomRef(roomCode));
+            if (snapAfter.exists()) {
+              latestAfter = normalizeRoom(snapAfter.val(), roomCode);
+            }
           }
         }
       } catch (err) {
         console.error(err);
       }
 
-      ctx.setGameSessionState({ isInGame: false, startingRoomCode: null });
-      if (!shouldShowWaiting) {
+      ctx.clearGameStartTimer?.();
+      if (!shouldShowWaiting || !latestAfter) {
         ctx.clearCurrentRoom();
         ctx.showLobbyStep("login");
         return;
       }
-      const snapAfter = await get(roomRef(roomCode));
-      if (snapAfter.exists()) {
-        const latestAfter = normalizeRoom(snapAfter.val(), roomCode);
-        ctx.renderWaitingRoom(latestAfter);
-        ctx.showLobbyStep("waiting");
-      } else {
-        ctx.clearCurrentRoom();
-        ctx.showLobbyStep("login");
-      }
+      ctx.renderWaitingRoom(latestAfter);
+      ctx.showLobbyStep("waiting");
     }
   });
 }
@@ -196,6 +211,7 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
   if (!room || ctx.isInGame() || ctx.getStartingRoomCode() === roomCode || !currentUser) return;
   if (!areAllPlayersReady(room) && !room.started) return;
 
+  ctx.clearGameStartTimer?.();
   ctx.setGameSessionState({ isInGame: false, startingRoomCode: roomCode });
   try {
     const host = isRoomHost(room, currentUser, ctx.getActivePlayerName());
@@ -213,13 +229,16 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
 
         const nextActive = toStringArray(raw.activeGamePlayers);
         const ffsFlag = Boolean(raw.ffsEnabled ?? raw.gameState?.ffsEnabled);
+        const handSize = Number(raw.initialHandSize ?? raw.gameState?.initialHandSize) === 3 ? 3 : 7;
         raw.ffsEnabled = ffsFlag;
+        raw.initialHandSize = handSize;
         raw.started = true;
         raw.turnOrder = nextOrder;
         raw.activeGamePlayers = nextActive.length > 0 ? nextActive : names;
         if (raw.gameState && typeof raw.gameState === "object") {
           raw.gameState.turnOrder = nextOrder;
           raw.gameState.ffsEnabled = ffsFlag;
+          raw.gameState.initialHandSize = handSize;
         }
         return raw;
       });
@@ -232,6 +251,7 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
             const shuffled = shuffleNames(latest.players.map((p) => p.name));
             await update(roomRef(roomCode), {
               ffsEnabled: Boolean(latest.ffsEnabled),
+              initialHandSize: latest.initialHandSize === 3 ? 3 : 7,
               started: true,
               turnOrder: shuffled,
               activeGamePlayers: latest.activeGamePlayers.length > 0 ? latest.activeGamePlayers : latest.players.map((p) => p.name)

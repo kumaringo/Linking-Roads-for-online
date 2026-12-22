@@ -1,4 +1,3 @@
-
 import { createCardSvgElement } from "./card-svg.js";
 import { hasBlackEdge } from "./game-rules.js";
 
@@ -372,20 +371,20 @@ export function renderSideAndHandView(els, state, callbacks) {
         const rotRow = document.createElement("div");
         rotRow.className = "side-rot-row";
 
-        const rightBtn = document.createElement("button");
-        rightBtn.type = "button";
-        rightBtn.textContent = "右回転";
-        styleActionButton(rightBtn, { bg: "#1e293b", border: "#94a3b8" });
-        rightBtn.addEventListener("click", () => callbacks.onRotateSelected(1));
-
         const leftBtn = document.createElement("button");
         leftBtn.type = "button";
         leftBtn.textContent = "左回転";
         styleActionButton(leftBtn, { bg: "#1e293b", border: "#94a3b8" });
         leftBtn.addEventListener("click", () => callbacks.onRotateSelected(-1));
 
-        rotRow.appendChild(rightBtn);
+        const rightBtn = document.createElement("button");
+        rightBtn.type = "button";
+        rightBtn.textContent = "右回転";
+        styleActionButton(rightBtn, { bg: "#1e293b", border: "#94a3b8" });
+        rightBtn.addEventListener("click", () => callbacks.onRotateSelected(1));
+
         rotRow.appendChild(leftBtn);
+        rotRow.appendChild(rightBtn);
         els.sideActionPanelEl.appendChild(rotRow);
 
         const placeBtn = document.createElement("button");
