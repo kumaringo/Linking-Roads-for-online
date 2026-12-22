@@ -100,18 +100,10 @@ export function createGameActions(ctx) {
     const hand = ctx.getViewerHand();
     const { gx, gy, card, rotation } = s.pendingPlacement;
 
-    if (hand.length === 1 && hasBlackEdge(card)) {
-      ctx.setState({
-        pendingPlacement: { ...s.pendingPlacement, isValidConnection: false, reason: "スペシャルを含むカードではあがれません" }
-      });
-      ctx.requestRender();
-      return;
-    }
-
     const nextHand = hand.filter((c) => c.uid !== card.uid);
     let nextDeck = [...s.sharedDeck];
     let handsByPlayer = { ...s.handsByPlayer, [viewer]: nextHand };
-    const boardCells = { ...s.boardCells, [cellKey(gx, gy)]: { gx, gy, card: { ...card, rotation } } };
+    let boardCells = { ...s.boardCells, [cellKey(gx, gy)]: { gx, gy, card: { ...card, rotation } } };
 
     ctx.setState({
       handsByPlayer,
@@ -126,35 +118,62 @@ export function createGameActions(ctx) {
 
     const isClosedBoard = !hasAnyPhysicalConnectionSpot(boardCells, nextDeck, handsByPlayer);
 
+    if (nextHand.length === 0 && hasBlackEdge(card) && !isClosedBoard) {
+      ctx.setState({
+        handsByPlayer: s.handsByPlayer,
+        boardCells: s.boardCells,
+        lastConnectorName: s.lastConnectorName,
+        lastPlacedCell: s.lastPlacedCell,
+        consecutivePassCount: s.consecutivePassCount,
+        firstPassPlayerName: s.firstPassPlayerName,
+        pendingPlacement: {
+          ...s.pendingPlacement,
+          isValidConnection: false,
+          reason: "スペシャルを含むカードではあがれません"
+        }
+      });
+      ctx.requestRender();
+      return;
+    }
+
     if (nextHand.length === 0) {
+      const finishedOrder = s.finishedOrder.includes(viewer) ? [...s.finishedOrder] : [...s.finishedOrder, viewer];
+
       if (isClosedBoard) {
+        ctx.setState({
+          finishedOrder,
+          resetPhase: "none",
+          pendingPlacement: null,
+          selectedHandCard: null,
+          boardResetNotice: `${viewer} が閉じ切って ${finishedOrder.length}位で勝ち抜けました！`
+        });
+        finishIfSoloRemaining(viewer, finishedOrder);
+        ctx.syncAndRender();
+        if (ctx.getState().isGameFinished) return;
+
         if (nextDeck.length === 0) {
           finalizeOnDeckEmpty("閉じ切った状態で山札もないため、手札が少ない順に順位を決定しました。");
           ctx.syncAndRender();
           return;
         }
-        const drewLast = nextDeck.length === 1;
+
         const drawnCard = nextDeck.shift();
-        handsByPlayer = { ...handsByPlayer, [viewer]: [drawnCard] };
-        const filteredOrder = s.finishedOrder.filter((p) => p !== viewer);
+        boardCells = {
+          [cellKey(0, 0)]: { gx: 0, gy: 0, card: { ...drawnCard, rotation: 0 } }
+        };
+        ctx.resetBoardView();
         ctx.setState({
           sharedDeck: nextDeck,
-          handsByPlayer,
-          finishedOrder: filteredOrder,
-          pendingPlacement: null,
-          selectedHandCard: null,
-          boardResetNotice: `${viewer} は勝ち抜け時に盤面が閉じ切ったため、山札から1枚引きました。`
+          boardCells,
+          lastPlacedCell: { gx: 0, gy: 0 },
+          hasDrawnThisTurn: false,
+          pendingPenaltyCount: 0,
+          boardResetNotice: `${viewer} が勝ち抜けて馬を流し、山札から1枚引いて場に出しました。`
         });
-        if (drewLast) {
-          finalizeOnDeckEmpty(`最後の山札を ${viewer} が引いたため、手札が少ない順に順位を決定しました。`);
-          ctx.syncAndRender();
-          return;
-        }
-        ctx.advanceTurn(card.num > 0 ? s.pendingPenaltyCount + card.num : 0);
+        ctx.advanceTurn(0);
         return;
       }
 
-      const finishedOrder = s.finishedOrder.includes(viewer) ? [...s.finishedOrder] : [...s.finishedOrder, viewer];
       ctx.setState({
         finishedOrder,
         resetPhase: "none",
@@ -192,3 +211,4 @@ export function createGameActions(ctx) {
 
   return { finalizeOnDeckEmpty, finishIfSoloRemaining, performPassForPlayer, confirmPendingPlacement };
 }
+
