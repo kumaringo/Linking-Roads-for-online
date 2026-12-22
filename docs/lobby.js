@@ -1,3 +1,4 @@
+
 import { ref, set, get, update, remove, onValue } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 import {
   db,
@@ -11,6 +12,7 @@ import {
   areAllPlayersReady,
   generateFourDigitCode,
   hasRequiredPlayerCount,
+  hasUidInRoom,
   isRoomHost,
   normalizeRoom,
   pruneDisconnectedPlayersFromRoom,
@@ -70,6 +72,7 @@ let isInGame = false, startingRoomCode = null, gameStartTimerId = null, unsubscr
 let sessionLockHandle = null;
 let signingOutForLock = false;
 let loginInProgress = false;
+let lobbyButtonsLocked = false;
 let resultCountdownTimerId = null;
 let resultRemainingSec = RESULT_AUTO_RETURN_SEC;
 let resultObserver = null;
@@ -112,6 +115,59 @@ function setAuthLockMessage(msg) {
   if (els.authTabLockMsg) els.authTabLockMsg.textContent = msg || "";
 }
 
+function setLobbyButtonsLocked(locked, reason = "") {
+  lobbyButtonsLocked = Boolean(locked);
+  const buttons = els.lobbyScreen?.querySelectorAll("button") || [];
+  buttons.forEach((btn) => {
+    btn.disabled = lobbyButtonsLocked;
+    btn.style.pointerEvents = lobbyButtonsLocked ? "none" : "";
+    btn.style.opacity = lobbyButtonsLocked ? "0.5" : "";
+  });
+  const inputs = els.lobbyScreen?.querySelectorAll("input") || [];
+  inputs.forEach((input) => {
+    input.disabled = lobbyButtonsLocked;
+  });
+  if (els.lobbyError) {
+    els.lobbyError.textContent = lobbyButtonsLocked ? reason : "";
+  }
+}
+
+async function findRoomContainingUid(uid) {
+  if (!uid) return null;
+  const snap = await get(ref(db, "rooms"));
+  if (!snap.exists()) return null;
+  const roomsObj = snap.val() || {};
+  for (const [code, raw] of Object.entries(roomsObj)) {
+    const normalized = normalizeRoom(raw, code);
+    if (normalized && hasUidInRoom(normalized, uid)) {
+      return normalized;
+    }
+  }
+  return null;
+}
+
+async function refreshLobbyLockByUid(uid) {
+  if (!uid) {
+    setLobbyButtonsLocked(false);
+    return false;
+  }
+  try {
+    const existingRoom = await findRoomContainingUid(uid);
+    if (existingRoom && !currentRoomCode) {
+      setLobbyButtonsLocked(
+        true,
+        `このアカウント（UID）はルーム「${existingRoom.code}」に参加中のため、閲覧のみ可能です（操作ロック中）。`
+      );
+      return true;
+    }
+    setLobbyButtonsLocked(false);
+    return false;
+  } catch (err) {
+    console.error(err);
+    return false;
+  }
+}
+
 function setScreen(screenName) {
   els.authScreen?.classList.toggle("active", screenName === "auth");
   els.lobbyScreen?.classList.toggle("active", screenName === "lobby");
@@ -136,6 +192,9 @@ function showLobbyStep(stepName) {
   if (els.stepJoin) els.stepJoin.style.display = stepName === "join" ? "block" : "none";
   if (els.stepSettings) els.stepSettings.style.display = stepName === "settings" ? "block" : "none";
   if (els.stepWaiting) els.stepWaiting.style.display = stepName === "waiting" ? "block" : "none";
+  if (lobbyButtonsLocked) {
+    setLobbyButtonsLocked(true, els.lobbyError?.textContent || "別セッションで入室中のため操作できません。");
+  }
 }
 
 function returnToLobbyFromResult() {
@@ -197,7 +256,7 @@ function requireSignedInUser() {
     return null;
   }
   if (els.authError) els.authError.textContent = "";
-  if (els.lobbyError) els.lobbyError.textContent = "";
+  if (els.lobbyError && !lobbyButtonsLocked) els.lobbyError.textContent = "";
   return currentUser;
 }
 
@@ -245,7 +304,7 @@ function syncAccountUi(user, displayName = "") {
   if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = activeName;
   if (els.authStatusText) els.authStatusText.textContent = `ログイン中: ${activeName}`;
   if (els.authError) els.authError.textContent = "";
-  if (els.lobbyError) els.lobbyError.textContent = "";
+  if (els.lobbyError && !lobbyButtonsLocked) els.lobbyError.textContent = "";
 }
 
 async function blockDuplicateTabLogin(message = "別タブで開いています。", { signOutAuth = false } = {}) {
@@ -357,7 +416,7 @@ function renderWaitingRoom(room) {
   const me = room.players.find((p) => (currentUser && p.uid === currentUser.uid) || p.name === activePlayerName);
   const myReady = Boolean(me && me.ready);
   if (els.toggleReadyBtn) {
-    els.toggleReadyBtn.disabled = room.started;
+    els.toggleReadyBtn.disabled = room.started || lobbyButtonsLocked;
     els.toggleReadyBtn.textContent = myReady ? "準備完了（解除する）" : "準備完了";
     els.toggleReadyBtn.classList.toggle("ready-active", myReady);
   }
@@ -432,6 +491,7 @@ async function leaveCurrentRoom() {
 }
 
 els.openAccountRecordBtn?.addEventListener("click", async () => {
+  if (lobbyButtonsLocked) return;
   const user = requireSignedInUser();
   if (!user) return;
   if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
@@ -440,11 +500,13 @@ els.openAccountRecordBtn?.addEventListener("click", async () => {
 });
 
 els.backFromAccountBtn?.addEventListener("click", () => {
+  if (lobbyButtonsLocked) return;
   if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
   showLobbyStep("login");
 });
 
 els.saveAccountNameBtn?.addEventListener("click", async () => {
+  if (lobbyButtonsLocked) return;
   const user = requireSignedInUser();
   const nextName = els.accountDisplayNameInput?.value.trim() || "";
   if (!user || !nextName) {
@@ -472,11 +534,11 @@ els.googleLoginBtn?.addEventListener("click", async () => {
     setAuthLockMessage("");
     els.googleLoginBtn.disabled = true;
     const { user, displayName } = await signInWithGoogle();
-    const locked = await acquireTabLockForUser(user);
-    if (!locked) return;
+    await acquireTabLockForUser(user);
     currentUser = user;
     syncAccountUi(user, displayName);
     await refreshMatchRecordUi(user.uid);
+    await refreshLobbyLockByUid(user.uid);
     showLobbyStep("login");
   } catch (err) {
     console.error(err);
@@ -488,12 +550,14 @@ els.googleLoginBtn?.addEventListener("click", async () => {
 });
 
 els.googleLogoutBtn?.addEventListener("click", async () => {
+  if (lobbyButtonsLocked) return;
   try {
     els.googleLogoutBtn.disabled = true;
     releaseTabLock();
     await leaveCurrentRoom();
     await signOutGoogle();
     currentUser = null;
+    setLobbyButtonsLocked(false);
     setAuthLockMessage("");
     syncAccountUi(null);
     setScreen("auth");
@@ -506,6 +570,7 @@ els.googleLogoutBtn?.addEventListener("click", async () => {
 });
 
 els.createRoomBtn?.addEventListener("click", async () => {
+  if (lobbyButtonsLocked) return;
   const name = getAccountPlayerName();
   if (!name || !currentUser) return;
   activePlayerName = name;
@@ -514,6 +579,7 @@ els.createRoomBtn?.addEventListener("click", async () => {
 });
 
 els.joinRoomBtn?.addEventListener("click", async () => {
+  if (lobbyButtonsLocked) return;
   const name = getAccountPlayerName();
   if (!name || !currentUser) return;
   activePlayerName = name;
@@ -525,12 +591,18 @@ els.joinRoomBtn?.addEventListener("click", async () => {
 });
 
 els.backFromJoinBtn?.addEventListener("click", () => {
+  if (lobbyButtonsLocked) return;
   if (els.joinError) els.joinError.textContent = "";
   showLobbyStep("login");
 });
 
-els.backFromSettingsBtn?.addEventListener("click", () => showLobbyStep("login"));
+els.backFromSettingsBtn?.addEventListener("click", () => {
+  if (lobbyButtonsLocked) return;
+  showLobbyStep("login");
+});
+
 els.exitWaitingBtn?.addEventListener("click", async () => {
+  if (lobbyButtonsLocked) return;
   await leaveCurrentRoom();
   showLobbyStep("login");
 });
@@ -540,6 +612,7 @@ els.returnLobbyBtn?.addEventListener("click", () => {
 });
 
 els.confirmJoinBtn?.addEventListener("click", async () => {
+  if (lobbyButtonsLocked) return;
   const playerName = activePlayerName || getAccountPlayerName();
   const code = els.joinCodeInput?.value.trim() || "";
   if (!playerName || !currentUser) return;
@@ -581,6 +654,7 @@ els.confirmJoinBtn?.addEventListener("click", async () => {
 });
 
 els.nextToWaitingBtn?.addEventListener("click", async () => {
+  if (lobbyButtonsLocked) return;
   const playerName = getAccountPlayerName() || activePlayerName;
   if (!playerName || !currentUser) return;
   const maxPlayers = Number(document.querySelector('input[name="player-count"]:checked')?.value) || 3;
@@ -615,7 +689,7 @@ els.nextToWaitingBtn?.addEventListener("click", async () => {
 });
 
 els.toggleReadyBtn?.addEventListener("click", async () => {
-  if (!currentRoomCode || !activePlayerName || !currentUser) return;
+  if (lobbyButtonsLocked || !currentRoomCode || !activePlayerName || !currentUser) return;
   try {
     const snap = await get(roomRef(currentRoomCode));
     const room = snap.exists() ? normalizeRoom(snap.val(), currentRoomCode) : null;
@@ -646,6 +720,7 @@ subscribeAuthState(async (user) => {
     releaseTabLock();
     if (currentRoomCode) await leaveCurrentRoom();
     currentUser = null;
+    setLobbyButtonsLocked(false);
     syncAccountUi(null);
     setScreen("auth");
     return;
@@ -653,13 +728,12 @@ subscribeAuthState(async (user) => {
 
   if (sessionLockHandle && currentUser?.uid === user.uid) {
     syncAccountUi(user, savedAccountName);
+    await refreshLobbyLockByUid(user.uid);
     if (!isInGame) showLobbyStep("login");
     return;
   }
 
-  const locked = await acquireTabLockForUser(user);
-  if (!locked) return;
-
+  await acquireTabLockForUser(user);
   currentUser = user;
   try {
     const syncedName = await loadOrSyncUserProfile(currentUser);
@@ -669,6 +743,7 @@ subscribeAuthState(async (user) => {
     syncAccountUi(currentUser);
   }
   await refreshMatchRecordUi(currentUser.uid);
+  await refreshLobbyLockByUid(currentUser.uid);
   if (!isInGame) showLobbyStep("login");
 });
 

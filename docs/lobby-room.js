@@ -10,6 +10,17 @@ export const hasRequiredPlayerCount = (room) =>
 export const areAllPlayersReady = (room) =>
   hasRequiredPlayerCount(room) && room.players.every((p) => Boolean(p.ready));
 
+export function hasUidInRoom(room, uid) {
+  if (!room || !uid) return false;
+  const inPlayers = Array.isArray(room.players) && room.players.some((p) => p && p.uid === uid);
+  if (inPlayers) return true;
+  const gsPlayers = room.gameState?.players;
+  if (Array.isArray(gsPlayers)) {
+    return gsPlayers.some((p) => p && p.uid === uid);
+  }
+  return false;
+}
+
 export function shuffleNames(names) {
   const copy = [...names];
   for (let i = copy.length - 1; i > 0; i -= 1) {
@@ -259,3 +270,4 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
     if (!ctx.isInGame()) ctx.setGameSessionState({ startingRoomCode: null });
   }
 }
+
