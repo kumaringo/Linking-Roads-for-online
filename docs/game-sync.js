@@ -33,6 +33,7 @@ export function createGameSyncController(ctx) {
 
   function persist(state) {
     if (!dbInstance || !roomCode) return;
+    if (typeof ctx.canWriteController === "function" && !ctx.canWriteController()) return;
 
     const players = ctx.getAllPlayers();
     const serializedHands = {};

@@ -6,10 +6,19 @@
         ".write": "auth != null && auth.uid === $uid"
       }
     },
+    "sessions": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
     "rooms": {
       ".read": "auth != null",
       "$roomCode": {
-        ".write": "auth != null"
+        ".write": "auth != null",
+        "controller": {
+          ".validate": "newData.hasChildren(['uid', 'sessionId', 'lastActionAt']) && newData.child('uid').val() === auth.uid"
+        }
       }
     }
   }

@@ -135,6 +135,7 @@ export async function enterGameSession(ctx, roomCode, room, playerName, turnOrde
     playerUid: currentUser.uid,
     sessionId,
     tabId: sessionId,
+    sessionManager: ctx.sessionManager || null,
     playerName,
     maxPlayers: room.maxPlayers,
     ffsEnabled: Boolean(room.ffsEnabled),
