@@ -454,12 +454,14 @@ subscribeAuthState(async (user) => {
   const syncedName = await loadOrSyncUserProfile(user);
   syncAccountUi(user, syncedName);
   const remote = await sessionManager.getRemoteSession(user.uid);
-  if (!remote || !remote.activeSessionId) {
-    await sessionManager.claimSession({
-      uid: user.uid,
-      requestedState: "lobby",
-      requestedRoomId: null
-    });
+  const myRoomCode = remote?.roomId ?? currentRoomCode ?? null;
+  await sessionManager.claimSession({
+    uid: user.uid,
+    requestedState: remote?.state || "lobby",
+    requestedRoomId: myRoomCode
+  });
+  if (myRoomCode) {
+    await claimRoomController(db, myRoomCode, user.uid, currentSessionId);
   }
   showLobbyStep("login");
 });
