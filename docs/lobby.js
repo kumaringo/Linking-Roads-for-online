@@ -84,7 +84,7 @@ function ensureLockOverlay() {
   el.style.position = "fixed";
   el.style.inset = "0";
   el.style.zIndex = "99999";
-  el.style.background = "rgba(15, 23, 42, 0.88)";
+  el.style.background = "rgba(15, 23, 42, 0.96)";
   el.style.color = "#fff";
   el.style.display = "none";
   el.style.alignItems = "center";
@@ -467,3 +467,14 @@ subscribeAuthState(async (user) => {
 });
 
 setScreen("auth");
+
+function blockWhenLocked(ev) {
+  if (!sessionLocked) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  ev.stopImmediatePropagation?.();
+}
+
+["click", "mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "keydown", "keyup", "wheel", "contextmenu"].forEach((evt) => {
+  window.addEventListener(evt, blockWhenLocked, true);
+});
