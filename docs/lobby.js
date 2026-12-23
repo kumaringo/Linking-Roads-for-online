@@ -454,16 +454,40 @@ subscribeAuthState(async (user) => {
   const syncedName = await loadOrSyncUserProfile(user);
   syncAccountUi(user, syncedName);
   const remote = await sessionManager.getRemoteSession(user.uid);
-  const myRoomCode = remote?.roomId ?? currentRoomCode ?? null;
+  const targetRoomId = remote?.roomId ?? currentRoomCode ?? null;
   await sessionManager.claimSession({
     uid: user.uid,
     requestedState: remote?.state || "lobby",
-    requestedRoomId: myRoomCode
+    requestedRoomId: targetRoomId
   });
-  if (myRoomCode) {
-    await claimRoomController(db, myRoomCode, user.uid, currentSessionId);
+  if (targetRoomId) {
+    await claimRoomController(db, targetRoomId, user.uid, currentSessionId);
   }
   showLobbyStep("login");
+});
+
+async function reclaimOnReturn() {
+  if (!currentUser || loginInProgress || sessionLocked) return;
+  const remote = await sessionManager.getRemoteSession(currentUser.uid);
+  const targetRoomId = remote?.roomId ?? currentRoomCode ?? null;
+  await sessionManager.claimSession({
+    uid: currentUser.uid,
+    requestedState: remote?.state || (isInGame ? "playing" : currentRoomCode ? "waiting" : "lobby"),
+    requestedRoomId: targetRoomId
+  });
+  if (targetRoomId) {
+    await claimRoomController(db, targetRoomId, currentUser.uid, currentSessionId);
+  }
+}
+
+window.addEventListener("pageshow", (ev) => {
+  if (ev.persisted) reclaimOnReturn();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !sessionLocked) {
+    reclaimOnReturn();
+  }
 });
 
 setScreen("auth");
