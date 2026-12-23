@@ -76,37 +76,28 @@ let loginInProgress = false;
 let sessionLocked = false;
 let sessionLockReason = "";
 
-let takeoverLobbyBtnEl = null;
-function ensureTakeoverLobbyButton() {
-  if (takeoverLobbyBtnEl || !els.lobbyError?.parentElement) return takeoverLobbyBtnEl;
-  const btn = document.createElement("button");
-  btn.id = "takeover-session-btn";
-  btn.type = "button";
-  btn.className = "secondary";
-  btn.textContent = "この端末で操作を奪う";
-  btn.style.display = "none";
-  btn.style.marginTop = "8px";
-  btn.addEventListener("click", async () => {
-    if (!currentUser) return;
-    btn.disabled = true;
-    try {
-      const snap = await sessionManager.getRemoteSession(currentUser.uid);
-      const claimed = await sessionManager.claimSession({
-        uid: currentUser.uid,
-        requestedState: snap?.state || (isInGame ? "playing" : currentRoomCode ? "waiting" : "lobby"),
-        requestedRoomId: snap?.roomId ?? currentRoomCode ?? null
-      });
-      if (claimed.ok && currentRoomCode) {
-        await claimRoomController(db, currentRoomCode, currentUser.uid, currentSessionId);
-      }
-    } finally {
-      btn.disabled = false;
-      applySessionLockUi();
-    }
-  });
-  els.lobbyError.parentElement.appendChild(btn);
-  takeoverLobbyBtnEl = btn;
-  return takeoverLobbyBtnEl;
+let lockOverlayEl = null;
+function ensureLockOverlay() {
+  if (lockOverlayEl) return lockOverlayEl;
+  const el = document.createElement("div");
+  el.id = "session-lock-overlay";
+  el.style.position = "fixed";
+  el.style.inset = "0";
+  el.style.zIndex = "99999";
+  el.style.background = "rgba(15, 23, 42, 0.88)";
+  el.style.color = "#fff";
+  el.style.display = "none";
+  el.style.alignItems = "center";
+  el.style.justifyContent = "center";
+  el.style.textAlign = "center";
+  el.style.padding = "24px";
+  el.style.fontSize = "16px";
+  el.style.lineHeight = "1.6";
+  el.style.pointerEvents = "all";
+  el.textContent = "別の端末・タブでログインされたため、この端末の操作はすべて停止しています。";
+  document.body.appendChild(el);
+  lockOverlayEl = el;
+  return lockOverlayEl;
 }
 
 const sessionManager = createSessionManager({
@@ -114,7 +105,7 @@ const sessionManager = createSessionManager({
   sessionId: currentSessionId,
   onLock: () => {
     sessionLocked = true;
-    sessionLockReason = "別端末/別タブでログインされたため、この端末はロックされました。";
+    sessionLockReason = "別の端末・タブでログインされたため、この端末の操作はすべて停止しています。";
     applySessionLockUi();
   },
   onUnlock: () => {
@@ -128,21 +119,25 @@ const sessionManager = createSessionManager({
 });
 
 function applySessionLockUi() {
-  const takeoverBtn = ensureTakeoverLobbyButton();
-  const roots = [els.lobbyScreen, els.gameScreen];
+  const overlay = ensureLockOverlay();
+  const roots = [els.authScreen, els.lobbyScreen, els.gameScreen];
   roots.forEach((root) => {
     if (!root) return;
-    root.querySelectorAll("button, input").forEach((el) => {
-      if (el === els.googleLogoutBtn || el === takeoverBtn || el.id === "takeover-controller-btn") return;
+    root.querySelectorAll("button, input, select, textarea").forEach((el) => {
       el.disabled = sessionLocked;
       el.style.pointerEvents = sessionLocked ? "none" : "";
       el.style.opacity = sessionLocked ? "0.5" : "";
     });
+    if (sessionLocked) {
+      root.setAttribute("inert", "");
+    } else {
+      root.removeAttribute("inert");
+    }
   });
-  if (takeoverBtn) takeoverBtn.style.display = sessionLocked && currentUser ? "inline-block" : "none";
+  overlay.style.display = sessionLocked ? "flex" : "none";
   if (els.authTabLockMsg) els.authTabLockMsg.textContent = sessionLocked ? sessionLockReason : "";
   if (els.lobbyError && sessionLocked) els.lobbyError.textContent = sessionLockReason;
-  else if (els.lobbyError && !sessionLocked && els.lobbyError.textContent.includes("ロック")) els.lobbyError.textContent = "";
+  else if (els.lobbyError && !sessionLocked && els.lobbyError.textContent.includes("停止")) els.lobbyError.textContent = "";
 }
 
 const detachRoomListener = () => {
@@ -318,6 +313,7 @@ function syncAccountUi(user, displayName = "") {
 }
 
 els.googleLoginBtn?.addEventListener("click", async () => {
+  if (sessionLocked) return;
   loginInProgress = true;
   try {
     els.googleLoginBtn.disabled = true;
@@ -334,11 +330,12 @@ els.googleLoginBtn?.addEventListener("click", async () => {
     showLobbyStep("login");
   } finally {
     loginInProgress = false;
-    els.googleLoginBtn.disabled = false;
+    if (!sessionLocked) els.googleLoginBtn.disabled = false;
   }
 });
 
 els.googleLogoutBtn?.addEventListener("click", async () => {
+  if (sessionLocked) return;
   await leaveCurrentRoom();
   sessionManager.bindUser("");
   await signOutGoogle();
@@ -348,32 +345,35 @@ els.googleLogoutBtn?.addEventListener("click", async () => {
 });
 
 els.createRoomBtn?.addEventListener("click", async () => {
-  if (!currentUser || !sessionManager.canWrite()) return;
+  if (sessionLocked || !currentUser || !sessionManager.canWrite()) return;
   await sessionManager.setState("creating", null);
   showLobbyStep("settings");
 });
 
 els.joinRoomBtn?.addEventListener("click", async () => {
-  if (!currentUser || !sessionManager.canWrite()) return;
+  if (sessionLocked || !currentUser || !sessionManager.canWrite()) return;
   await sessionManager.setState("joining", null);
   showLobbyStep("join");
 });
 
 els.backFromJoinBtn?.addEventListener("click", async () => {
+  if (sessionLocked) return;
   if (sessionManager.canWrite()) await sessionManager.setState("lobby", null);
   showLobbyStep("login");
 });
 els.backFromSettingsBtn?.addEventListener("click", async () => {
+  if (sessionLocked) return;
   if (sessionManager.canWrite()) await sessionManager.setState("lobby", null);
   showLobbyStep("login");
 });
 els.exitWaitingBtn?.addEventListener("click", async () => {
+  if (sessionLocked) return;
   await leaveCurrentRoom();
   showLobbyStep("login");
 });
 
 els.confirmJoinBtn?.addEventListener("click", async () => {
-  if (!currentUser || !sessionManager.canWrite()) return;
+  if (sessionLocked || !currentUser || !sessionManager.canWrite()) return;
   const code = els.joinCodeInput?.value.trim() || "";
   if (!/^\d{4}$/.test(code)) return;
   const playerName = getAccountPlayerName();
@@ -396,7 +396,7 @@ els.confirmJoinBtn?.addEventListener("click", async () => {
 });
 
 els.nextToWaitingBtn?.addEventListener("click", async () => {
-  if (!currentUser || !sessionManager.canWrite()) return;
+  if (sessionLocked || !currentUser || !sessionManager.canWrite()) return;
   const playerName = getAccountPlayerName();
   const maxPlayers = Number(document.querySelector('input[name="player-count"]:checked')?.value) || 3;
   const ffsEnabled = document.querySelector('input[name="ffs-mode"]:checked')?.value === "on";
@@ -424,7 +424,7 @@ els.nextToWaitingBtn?.addEventListener("click", async () => {
 });
 
 els.toggleReadyBtn?.addEventListener("click", async () => {
-  if (!currentRoomCode || !currentUser || !sessionManager.canWrite()) return;
+  if (sessionLocked || !currentRoomCode || !currentUser || !sessionManager.canWrite()) return;
   const snap = await get(roomRef(currentRoomCode));
   const room = snap.exists() ? normalizeRoom(snap.val(), currentRoomCode) : null;
   if (!room || room.started) return;

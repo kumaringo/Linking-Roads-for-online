@@ -5,8 +5,6 @@ import {
 import { renderBoardView, renderOtherPlayersView, renderSideAndHandView, renderSpectatorHandPanel } from "./card-view.js";
 import { createGameInputController } from "./game-input.js";
 import { createGameSyncController, deserializeCard } from "./game-sync.js";
-import { db } from "./auth.js";
-import { claimRoomController } from "./session-lock.js";
 
 const els = {
   roomLabelEl: document.getElementById("game-room-label"), playerLabelEl: document.getElementById("game-player-label"),
@@ -19,40 +17,6 @@ const els = {
   handLeftBtn: document.getElementById("hand-scroll-left-btn"), handRightBtn: document.getElementById("hand-scroll-right-btn"),
   floatingDragCardEl: document.getElementById("floating-drag-card")
 };
-
-let takeoverBtnEl = null;
-function ensureTakeoverButton() {
-  if (takeoverBtnEl || !els.returnLobbyBtn?.parentElement) return takeoverBtnEl;
-  const btn = document.createElement("button");
-  btn.id = "takeover-controller-btn";
-  btn.type = "button";
-  btn.className = "secondary";
-  btn.textContent = "この端末で操作権を奪う";
-  btn.style.display = "none";
-  btn.addEventListener("click", async () => {
-    const sid = sessionState?.sessionId || sessionState?.tabId;
-    if (!sessionState?.roomCode || !sessionState?.playerUid || !sid) return;
-    btn.disabled = true;
-    try {
-      const mgr = sessionState.sessionManager;
-      if (mgr?.claimSession) {
-        await mgr.claimSession({
-          uid: sessionState.playerUid,
-          requestedState: "playing",
-          requestedRoomId: sessionState.roomCode
-        });
-      }
-      const ctrlRes = await claimRoomController(db, sessionState.roomCode, sessionState.playerUid, sid);
-      if (ctrlRes?.controller) controllerInfo = ctrlRes.controller;
-      requestRender();
-    } finally {
-      btn.disabled = false;
-    }
-  });
-  els.returnLobbyBtn.parentElement.appendChild(btn);
-  takeoverBtnEl = btn;
-  return takeoverBtnEl;
-}
 
 let renderFrameId = null, needsRender = true, exitCallback = null, sessionState = null, resetTimerId = null;
 let ffsEnabled = false, turnOrder = [];
@@ -290,10 +254,10 @@ function applySnapshot(raw) {
 }
 
 const inputController = createGameInputController(els, {
-  isSessionActive: () => Boolean(sessionState), isGameFinished: () => isGameFinished,
+  isSessionActive: () => Boolean(sessionState) && !hasControlLock(), isGameFinished: () => isGameFinished,
   getViewState: () => ({ boardPanX, boardPanY, boardScale }),
-  setBoardPan: (x, y) => { boardPanX = x; boardPanY = y; requestRender(); },
-  setBoardScale: (s) => { boardScale = s; requestRender(); },
+  setBoardPan: (x, y) => { if (!hasControlLock()) { boardPanX = x; boardPanY = y; requestRender(); } },
+  setBoardScale: (s) => { if (!hasControlLock()) { boardScale = s; requestRender(); } },
   canPlaceSelectedOnBoard: () => Boolean(!hasControlLock() && selectedHandCard && isMyTurn() && !pendingPlacement && resetPhase === "none"),
   hasBoardCardAt: (k) => Boolean(boardCells[k]),
   placeSelectedCardAt: (gx, gy) => {
@@ -319,7 +283,7 @@ const inputController = createGameInputController(els, {
   getEffectiveCardRotation: (card) => (selectedHandCard?.uid === card.uid ? selectedHandCard.rotation || 0 : card.rotation || 0),
   getDragState: () => dragState, setDragState: (d) => { dragState = hasControlLock() ? null : d; }, clearSelectedHandCard: () => { selectedHandCard = null; },
   evaluateDragCell: (gx, gy, card) => evaluateConnection(gx, gy, card, card.rotation || 0),
-  toggleSelectHandCard: () => { requestRender(); },
+  toggleSelectHandCard: () => { if (!hasControlLock()) requestRender(); },
   createPendingFromDrop: (card, gx, gy) => {
     if (hasControlLock() || boardCells[cellKey(gx, gy)]) {
       pendingPlacement = null;
@@ -338,23 +302,23 @@ function cleanupAndExit() {
   if (renderFrameId) { cancelAnimationFrame(renderFrameId); renderFrameId = null; }
   needsRender = false; dragState = null; pendingPlacement = null; selectedHandCard = null; inspectedPlayerName = ""; spectateChoiceMade = false;
   controllerInfo = null;
-  if (takeoverBtnEl) takeoverBtnEl.style.display = "none";
   turnOrder = []; ffsEnabled = false;
   inputController.reset(); sessionState = null;
   if (typeof exitCallback === "function") exitCallback();
 }
 
 function leaveAsWinnerOrSpectator() {
+  if (hasControlLock()) return;
   syncController.releaseDisconnect();
   cleanupAndExit();
 }
 
 const viewCallbacks = {
-  onInspectPlayer: (name) => { inspectedPlayerName = inspectedPlayerName === name ? "" : name; requestRender(); },
-  onCloseInspect: () => { inspectedPlayerName = ""; requestRender(); },
-  onChooseSpectate: () => { spectateChoiceMade = true; inspectedPlayerName = getOrderedOpponents(getAllPlayers(), getViewerName())[0] || ""; requestRender(); },
+  onInspectPlayer: (name) => { if (!hasControlLock()) { inspectedPlayerName = inspectedPlayerName === name ? "" : name; requestRender(); } },
+  onCloseInspect: () => { if (!hasControlLock()) { inspectedPlayerName = ""; requestRender(); } },
+  onChooseSpectate: () => { if (!hasControlLock()) { spectateChoiceMade = true; inspectedPlayerName = getOrderedOpponents(getAllPlayers(), getViewerName())[0] || ""; requestRender(); } },
   onLeaveAsWinner: leaveAsWinnerOrSpectator,
-  onLeaveFinishedGame: cleanupAndExit,
+  onLeaveFinishedGame: () => { if (!hasControlLock()) cleanupAndExit(); },
   onHandCardPointerDown: (ev, card) => { if (!hasControlLock()) inputController.handleHandCardPointerDown(ev, card); },
   onRotateSelected: (delta) => { if (!hasControlLock() && selectedHandCard) { selectedHandCard = { ...selectedHandCard, rotation: (((selectedHandCard.rotation || 0) + delta) % 4 + 4) % 4 }; requestRender(); } },
   onPlaceSelected: () => {
@@ -364,14 +328,14 @@ const viewCallbacks = {
     pendingPlacement = { card: { ...selectedHandCard, rotation: rot }, gx: best.gx, gy: best.gy, rotation: rot, isValidConnection: best.evalResult.isValid, reason: best.evalResult.reason };
     selectedHandCard = null; requestRender();
   },
-  onUnselectCard: () => { selectedHandCard = null; requestRender(); },
+  onUnselectCard: () => { if (!hasControlLock()) { selectedHandCard = null; requestRender(); } },
   onRotatePending: (delta) => {
     if (hasControlLock() || !pendingPlacement) return;
     pendingPlacement.rotation = (((pendingPlacement.rotation + delta) % 4) + 4) % 4;
     const res = evaluateConnection(pendingPlacement.gx, pendingPlacement.gy, pendingPlacement.card, pendingPlacement.rotation);
     pendingPlacement.isValidConnection = res.isValid; pendingPlacement.reason = res.reason; requestRender();
   },
-  onCancelPending: () => { pendingPlacement = null; dragState = null; requestRender(); },
+  onCancelPending: () => { if (!hasControlLock()) { pendingPlacement = null; dragState = null; requestRender(); } },
   onConfirmPending: () => { confirmPendingPlacement(); },
   onDrawCard: () => {
     if (hasControlLock() || !isMyTurn() || hasDrawnThisTurn || pendingPenaltyCount > 0 || resetPhase !== "none") return;
@@ -419,19 +383,17 @@ const viewCallbacks = {
 function renderAll() {
   if (!sessionState) return;
   const locked = hasControlLock();
-  const takeoverBtn = ensureTakeoverButton();
-  if (takeoverBtn) takeoverBtn.style.display = locked ? "inline-block" : "none";
 
   const allPlayers = getAllPlayers();
   const viewerName = getViewerName(), activePlayerName = getActivePlayerName(), finishedViewer = isFinishedViewer();
   const canAct = !locked && isMyTurn() && resetPhase === "none" && !isGameFinished, myHand = getViewerHand();
   const orderedOpponents = getOrderedOpponents(allPlayers, viewerName);
-  els.returnLobbyBtn.style.display = isGameFinished ? "inline-block" : "none";
+  els.returnLobbyBtn.style.display = isGameFinished && !locked ? "inline-block" : "none";
   const validSpotKeys = !locked && selectedHandCard && isMyTurn() && !pendingPlacement ? computeValidSpotKeysForCard(boardCells, selectedHandCard, selectedHandCard.rotation || 0, pendingPenaltyCount, myHand.length) : new Set();
 
   const modeLabel = ffsEnabled ? "FFS" : "通常";
   if (locked) {
-    els.statusBannerEl.textContent = "別端末/別タブで操作中のためロック中：「この端末で操作権を奪う」で奪取できます";
+    els.statusBannerEl.textContent = "別の端末・タブでログインされたため、この端末の操作はすべて停止しています。";
     els.statusBannerEl.className = "status-banner notice";
   } else if (boardResetNotice) {
     els.statusBannerEl.textContent = boardResetNotice; els.statusBannerEl.className = "status-banner notice";
@@ -441,7 +403,7 @@ function renderAll() {
     els.statusBannerEl.className = "status-banner";
   }
 
-  const canInspectHands = finishedViewer || isGameFinished;
+  const canInspectHands = !locked && (finishedViewer || isGameFinished);
   renderOtherPlayersView(els.otherPlayersEl, { viewerName, activePlayerName, maxPlayers: sessionState.maxPlayers, players: allPlayers, turnOrder: allPlayers, orderedOpponents, handsByPlayer, finishedOrder, disconnectedPlayers, canInspectHands, inspectedPlayerName }, viewCallbacks);
   renderSpectatorHandPanel(els.spectatorHandPanelEl, { isSpectating: canInspectHands, inspectedPlayerName, handsByPlayer }, viewCallbacks);
   renderBoardView(els, { boardCells, boardPanX, boardPanY, boardScale, validSpotKeys, dragState, pendingPlacement, lastPlacedCell, isGameFinished, rankings, finishReason, myHandCount: myHand.length }, viewCallbacks);
@@ -457,8 +419,6 @@ export async function mountGameScreen(config) {
   boardPanX = 0; boardPanY = 0; boardScale = 1; dragState = null; pendingPlacement = null; selectedHandCard = null;
   disconnectedPlayers = {}; spectateChoiceMade = false; inspectedPlayerName = ""; controllerInfo = null; inputController.reset();
   els.returnLobbyBtn.style.display = "none";
-  ensureTakeoverButton();
-  if (takeoverBtnEl) takeoverBtnEl.style.display = "none";
   els.roomLabelEl.textContent = `ルーム: ${config.roomCode}`;
   els.playerLabelEl.textContent = ` / プレイヤー: ${config.playerName}（${config.maxPlayers}人・${ffsEnabled ? "FFS" : "通常"}）`;
 
@@ -479,4 +439,4 @@ export async function mountGameScreen(config) {
   renderFrameId = requestAnimationFrame(loop);
 }
 
-els.returnLobbyBtn.addEventListener("click", () => { if (isGameFinished) cleanupAndExit(); });
+els.returnLobbyBtn.addEventListener("click", () => { if (isGameFinished && !hasControlLock()) cleanupAndExit(); });

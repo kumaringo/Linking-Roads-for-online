@@ -59,8 +59,7 @@ export function createSessionManager({
       roomId: latestSession?.roomId || null,
       isOwner,
       locked,
-      lockReason,
-      canTakeover: Boolean(currentUid && !isOwner)
+      lockReason
     };
   }
 
