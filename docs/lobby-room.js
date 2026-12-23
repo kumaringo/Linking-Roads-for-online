@@ -87,39 +87,42 @@ export function normalizeRoom(rawRoom, fallbackCode = "") {
   };
 }
 
-export async function claimRoomController(roomCode, uid, tabId, { forceTakeover = false } = {}) {
-  if (!roomCode || !uid || !tabId) return { ok: false, reason: "INVALID_ARGS" };
+export async function claimRoomController(roomCode, uid, sessionId, { forceTakeover = false } = {}) {
+  if (!roomCode || !uid || !sessionId) return { ok: false, reason: "INVALID_ARGS" };
   const now = Date.now();
   const tx = await runTransaction(controllerRef(roomCode), (curr) => {
     const stale = isControllerStale(curr, now, CONTROLLER_IDLE_MS);
-    const sameOwner = curr && curr.uid === uid && curr.tabId === tabId;
+    const sameOwner = curr && curr.uid === uid && (curr.sessionId || curr.tabId) === sessionId;
     if (!curr || sameOwner || stale || forceTakeover) {
       return {
         uid,
-        tabId,
+        sessionId,
         lastActionAt: now
       };
     }
     return curr;
   });
   const finalCtrl = tx.snapshot?.val() || null;
-  const acquired = Boolean(tx.committed && finalCtrl && finalCtrl.uid === uid && finalCtrl.tabId === tabId);
+  const ownerId = finalCtrl?.sessionId || finalCtrl?.tabId;
+  const acquired = Boolean(tx.committed && finalCtrl && finalCtrl.uid === uid && ownerId === sessionId);
   return { ok: acquired, controller: finalCtrl };
 }
 
-export async function touchRoomController(roomCode, uid, tabId) {
-  if (!roomCode || !uid || !tabId) return false;
+export async function touchRoomController(roomCode, uid, sessionId) {
+  if (!roomCode || !uid || !sessionId) return false;
   const snap = await get(controllerRef(roomCode));
   const curr = snap.val();
-  if (!curr || curr.uid !== uid || curr.tabId !== tabId) return false;
+  const ownerId = curr?.sessionId || curr?.tabId;
+  if (!curr || curr.uid !== uid || ownerId !== sessionId) return false;
   await update(controllerRef(roomCode), { lastActionAt: Date.now() });
   return true;
 }
 
-export async function releaseRoomControllerIfOwner(roomCode, tabId) {
-  if (!roomCode || !tabId) return;
+export async function releaseRoomControllerIfOwner(roomCode, sessionId) {
+  if (!roomCode || !sessionId) return;
   await runTransaction(controllerRef(roomCode), (curr) => {
-    if (curr && curr.tabId === tabId) return null;
+    const ownerId = curr?.sessionId || curr?.tabId;
+    if (curr && ownerId === sessionId) return null;
     return curr;
   }).catch(() => {});
 }
@@ -169,8 +172,8 @@ export async function pruneDisconnectedPlayersFromRoom(roomCode, room) {
 export async function enterGameSession(ctx, roomCode, room, playerName, turnOrder) {
   const currentUser = ctx.getCurrentUser();
   if (!currentUser) return;
-  const tabId = ctx.getTabId();
-  await claimRoomController(roomCode, currentUser.uid, tabId, { forceTakeover: false });
+  const sessionId = ctx.getSessionId ? ctx.getSessionId() : ctx.getTabId();
+  await claimRoomController(roomCode, currentUser.uid, sessionId, { forceTakeover: false });
 
   ctx.clearGameStartTimer?.();
   ctx.setGameSessionState({ isInGame: true, startingRoomCode: roomCode });
@@ -183,7 +186,8 @@ export async function enterGameSession(ctx, roomCode, room, playerName, turnOrde
     db,
     roomCode,
     playerUid: currentUser.uid,
-    tabId,
+    sessionId,
+    tabId: sessionId,
     playerName,
     maxPlayers: room.maxPlayers,
     ffsEnabled: Boolean(room.ffsEnabled),
@@ -292,8 +296,9 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
         raw.started = true;
         raw.turnOrder = nextOrder;
         raw.activeGamePlayers = nextActive.length > 0 ? nextActive : names;
+        const sessionId = ctx.getSessionId ? ctx.getSessionId() : ctx.getTabId();
         if (!raw.controller) {
-          raw.controller = { uid: currentUser.uid, tabId: ctx.getTabId(), lastActionAt: Date.now() };
+          raw.controller = { uid: currentUser.uid, sessionId, lastActionAt: Date.now() };
         }
         if (raw.gameState && typeof raw.gameState === "object") {
           raw.gameState.turnOrder = nextOrder;

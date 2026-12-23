@@ -20,11 +20,11 @@ import {
 } from "./lobby-room.js";
 import {
   claimRoomController,
-  createRemoteSessionCoordinator,
-  createTabId
+  createSessionId,
+  createSessionManager
 } from "./session-lock.js";
 
-const RESULT_AUTO_RETURN_SEC = 20;
+const currentSessionId = createSessionId();
 
 const els = {
   authScreen: document.getElementById("auth-screen"),
@@ -62,206 +62,62 @@ const els = {
   waitingReadyStatus: document.getElementById("waiting-ready-status"),
   waitingPlayerList: document.getElementById("waiting-player-list"),
   toggleReadyBtn: document.getElementById("toggle-ready-btn"),
-  exitWaitingBtn: document.getElementById("exit-waiting-btn"),
-  rankingOverlay: document.getElementById("ranking-overlay"),
-  resultAutoReturnNotice: document.getElementById("result-auto-return-notice"),
-  returnLobbyBtn: document.getElementById("return-lobby-btn")
+  exitWaitingBtn: document.getElementById("exit-waiting-btn")
 };
 
-const currentTabId = createTabId();
-
-let currentUser = null, savedAccountName = "", currentRoomCode = null, activePlayerName = null;
-let isInGame = false, startingRoomCode = null, gameStartTimerId = null, unsubscribeRoom = null, authInitialized = false;
+let currentUser = null;
+let savedAccountName = "";
+let currentRoomCode = null;
+let activePlayerName = null;
+let isInGame = false;
+let startingRoomCode = null;
+let gameStartTimerId = null;
+let unsubscribeRoom = null;
+let authInitialized = false;
 let loginInProgress = false;
 let sessionLocked = false;
-let sessionCanTakeover = false;
 let sessionLockReason = "";
-let sessionEpoch = 0;
-let isApplyingRemoteRoute = false;
-let takeoverLobbyBtnEl = null;
-let resultCountdownTimerId = null;
-let resultRemainingSec = RESULT_AUTO_RETURN_SEC;
-let resultObserver = null;
 
-const sessionCoordinator = createRemoteSessionCoordinator({
+const sessionManager = createSessionManager({
   db,
-  tabId: currentTabId,
-  confirmTakeover: async (existing) => {
-    const label = existing?.deviceLabel || "別端末・別タブ";
-    return window.confirm(`${label} で操作中です。この端末に操作権を引き継ぎますか？`);
-  },
-  onStateChange: (snap) => {
-    sessionLocked = Boolean(snap.locked);
-    sessionCanTakeover = Boolean(snap.canTakeover);
-    sessionEpoch = Number(snap.epoch || 0);
-    sessionLockReason = snap.locked
-      ? `${snap.ownerDevice} で操作中のためロック中です。「操作権を引き継ぐ」で奪取できます。`
-      : snap.isSyncing
-        ? "通信同期中のため操作を一時停止しています。"
-        : "";
+  sessionId: currentSessionId,
+  onLock: (reason) => {
+    sessionLocked = true;
+    sessionLockReason =
+      reason === "locked_in_match"
+        ? "別タブで対局中/待機中のためログインできません（45秒タイムアウト後に復帰可能）。"
+        : reason === "heartbeat_timeout"
+          ? "ハートビートが45秒途絶えたため操作をロックしました。"
+          : "別タブに操作権が移行したため、このタブはロックされました。";
     applySessionLockUi();
-    if (!sessionLocked && currentRoomCode && !isInGame && currentUser?.uid) {
-      void claimRoomController(db, currentRoomCode, currentUser.uid, currentTabId, {
-        forceTakeover: false,
-        epoch: sessionEpoch || 1
-      });
-    }
   },
-  onAutoNavigate: async ({ uid, route, roomCode, epoch, isOwner }) => {
-    if (!currentUser || uid !== currentUser.uid) return;
-    await applyRemoteRoute({ route, roomCode, epoch, isOwner });
+  onUnlock: () => {
+    sessionLocked = false;
+    sessionLockReason = "";
+    applySessionLockUi();
   },
-  onIdleLogout: async () => {
-    await performLogout(true);
+  onStateChange: () => {
+    applySessionLockUi();
   }
 });
 
-async function applyRemoteRoute({ route, roomCode, epoch, isOwner }) {
-  if (!currentUser || isApplyingRemoteRoute) return;
-  isApplyingRemoteRoute = true;
-  try {
-    if (route === "game" && roomCode) {
-      if (isInGame && currentRoomCode === roomCode) return;
-      await joinGameRoomFromSession(roomCode, epoch, isOwner);
-      return;
-    }
-
-    if (route === "waiting" && roomCode) {
-      const snap = await get(roomRef(roomCode));
-      if (!snap.exists()) {
-        currentRoomCode = null;
-        showLobbyStep("login", { syncRemote: false });
-        return;
-      }
-      const room = normalizeRoom(snap.val(), roomCode);
-      if (!room) return;
-      currentRoomCode = roomCode;
-      activePlayerName = activePlayerName || savedAccountName || getGoogleDefaultName(currentUser);
-      attachRoomListener(roomCode);
-      renderWaitingRoom(room);
-      showLobbyStep("waiting", { syncRemote: false });
-      return;
-    }
-
-    if (currentRoomCode && !roomCode) {
-      clearGameStartTimer();
-      detachRoomListener();
-      currentRoomCode = null;
-      isInGame = false;
-      startingRoomCode = null;
-    }
-
-    if (route === "account" || route === "join" || route === "settings" || route === "login") {
-      showLobbyStep(route, { syncRemote: false });
-      return;
-    }
-
-    showLobbyStep("login", { syncRemote: false });
-  } finally {
-    isApplyingRemoteRoute = false;
-  }
-}
-
-function ensureLobbyTakeoverButton() {
-  if (takeoverLobbyBtnEl || !els.lobbyError?.parentElement) return takeoverLobbyBtnEl;
-  const btn = document.createElement("button");
-  btn.id = "lobby-takeover-session-btn";
-  btn.type = "button";
-  btn.className = "secondary";
-  btn.textContent = "操作権を引き継ぐ";
-  btn.style.display = "none";
-  btn.style.marginLeft = "8px";
-  btn.addEventListener("click", async () => {
-    if (!currentUser) return;
-    btn.disabled = true;
-    try {
-      const res = await sessionCoordinator.claimOrTakeover({
-        force: true,
-        route: isInGame ? "game" : "lobby",
-        roomCode: currentRoomCode
-      });
-      if (res.ok) {
-        const nextRoute = res.lease?.route || (isInGame ? "game" : "lobby");
-        const nextRoomCode = res.lease?.roomCode || currentRoomCode || null;
-        await applyRemoteRoute({
-          route: nextRoute,
-          roomCode: nextRoomCode,
-          epoch: res.epoch || 1,
-          isOwner: true
-        });
-        if (nextRoomCode) {
-          await claimRoomController(db, nextRoomCode, currentUser.uid, currentTabId, {
-            forceTakeover: true,
-            epoch: res.epoch || 1
-          });
-        }
-      }
-    } finally {
-      btn.disabled = false;
-    }
-  });
-  els.lobbyError.parentElement.appendChild(btn);
-  takeoverLobbyBtnEl = btn;
-  return takeoverLobbyBtnEl;
-}
-
-function isAllowedWhenLocked(el) {
-  return el === els.googleLoginBtn || el === els.googleLogoutBtn || el === takeoverLobbyBtnEl;
-}
-
 function applySessionLockUi() {
-  ensureLobbyTakeoverButton();
   const roots = [els.lobbyScreen, els.gameScreen];
   roots.forEach((root) => {
     if (!root) return;
-    root.querySelectorAll("button").forEach((btn) => {
-      if (isAllowedWhenLocked(btn)) {
-        btn.disabled = false;
-        btn.style.pointerEvents = "";
-        btn.style.opacity = "";
-        return;
-      }
-      btn.disabled = sessionLocked;
-      btn.style.pointerEvents = sessionLocked ? "none" : "";
-      btn.style.opacity = sessionLocked ? "0.5" : "";
-    });
-    root.querySelectorAll("input").forEach((input) => {
-      input.disabled = sessionLocked;
+    root.querySelectorAll("button, input").forEach((el) => {
+      if (el === els.googleLogoutBtn) return;
+      el.disabled = sessionLocked;
+      el.style.pointerEvents = sessionLocked ? "none" : "";
+      el.style.opacity = sessionLocked ? "0.5" : "";
     });
   });
-  if (takeoverLobbyBtnEl) {
-    takeoverLobbyBtnEl.style.display = currentUser && sessionCanTakeover ? "inline-block" : "none";
-  }
   if (els.authTabLockMsg) {
-    els.authTabLockMsg.textContent = sessionLocked ? "別端末・別タブで操作中のため、ログイン操作のみ許可されています。" : "";
+    els.authTabLockMsg.textContent = sessionLocked ? sessionLockReason : "";
   }
-  if (els.lobbyError) {
-    els.lobbyError.textContent = sessionLocked ? sessionLockReason : "";
+  if (els.lobbyError && sessionLocked) {
+    els.lobbyError.textContent = sessionLockReason;
   }
-}
-
-async function ensureWritableSession(route, roomCode = currentRoomCode) {
-  if (!currentUser) return false;
-  const check = await sessionCoordinator.assertCanWrite();
-  if (check.ok) {
-    sessionEpoch = Number(check.epoch || sessionEpoch || 1);
-    await sessionCoordinator.syncRoute(route, roomCode);
-    return true;
-  }
-  const claimed = await sessionCoordinator.claimOrTakeover({
-    force: false,
-    route,
-    roomCode
-  });
-  if (!claimed.ok) return false;
-  sessionEpoch = Number(claimed.epoch || 1);
-  if (roomCode) {
-    await claimRoomController(db, roomCode, currentUser.uid, currentTabId, {
-      forceTakeover: true,
-      epoch: sessionEpoch
-    });
-  }
-  return true;
 }
 
 const detachRoomListener = () => {
@@ -278,41 +134,20 @@ function clearGameStartTimer() {
   }
 }
 
-function clearResultAutoReturnTimer() {
-  if (resultCountdownTimerId) {
-    clearInterval(resultCountdownTimerId);
-    resultCountdownTimerId = null;
-  }
-  resultRemainingSec = RESULT_AUTO_RETURN_SEC;
-  if (els.resultAutoReturnNotice) els.resultAutoReturnNotice.textContent = "";
-}
-
-function setScreen(screenName, { syncRemote = true } = {}) {
+function setScreen(screenName) {
   els.authScreen?.classList.toggle("active", screenName === "auth");
   els.lobbyScreen?.classList.toggle("active", screenName === "lobby");
   els.gameScreen?.classList.toggle("active", screenName === "game");
   document.body.classList.toggle("in-game", screenName === "game");
-  if (screenName !== "game") clearResultAutoReturnTimer();
-  const activeStep =
-    els.stepAccountRecord?.style.display === "block" ? "account"
-    : els.stepJoin?.style.display === "block" ? "join"
-    : els.stepSettings?.style.display === "block" ? "settings"
-    : els.stepWaiting?.style.display === "block" ? "waiting"
-    : "login";
-  const route = screenName === "game" ? "game" : activeStep;
-  if (syncRemote && !sessionLocked && !isApplyingRemoteRoute) {
-    void sessionCoordinator.syncRoute(route, currentRoomCode);
-  }
   applySessionLockUi();
 }
 
-function showLobbyStep(stepName, { syncRemote = true } = {}) {
+function showLobbyStep(stepName) {
   clearGameStartTimer();
   isInGame = false;
   startingRoomCode = null;
-  clearResultAutoReturnTimer();
   if (!currentUser) {
-    setScreen("auth", { syncRemote: false });
+    setScreen("auth");
     return;
   }
   if (els.stepLogin) els.stepLogin.style.display = stepName === "login" ? "block" : "none";
@@ -320,65 +155,15 @@ function showLobbyStep(stepName, { syncRemote = true } = {}) {
   if (els.stepJoin) els.stepJoin.style.display = stepName === "join" ? "block" : "none";
   if (els.stepSettings) els.stepSettings.style.display = stepName === "settings" ? "block" : "none";
   if (els.stepWaiting) els.stepWaiting.style.display = stepName === "waiting" ? "block" : "none";
-  setScreen("lobby", { syncRemote });
-}
-
-function returnToLobbyFromResult() {
-  clearResultAutoReturnTimer();
-  if (els.returnLobbyBtn && els.returnLobbyBtn.style.display !== "none") {
-    els.returnLobbyBtn.click();
-    return;
-  }
-  leaveCurrentRoom().then(() => showLobbyStep("login"));
-}
-
-function startResultAutoReturnCountdown() {
-  if (resultCountdownTimerId) return;
-  resultRemainingSec = RESULT_AUTO_RETURN_SEC;
-  if (els.resultAutoReturnNotice) {
-    els.resultAutoReturnNotice.textContent = `${resultRemainingSec}秒後に自動でロビーへ戻ります。`;
-  }
-  resultCountdownTimerId = setInterval(() => {
-    if (!isResultOverlayVisible()) {
-      clearResultAutoReturnTimer();
-      return;
-    }
-    resultRemainingSec -= 1;
-    if (resultRemainingSec <= 0) {
-      returnToLobbyFromResult();
-      return;
-    }
-    if (els.resultAutoReturnNotice) {
-      els.resultAutoReturnNotice.textContent = `${resultRemainingSec}秒後に自動でロビーへ戻ります。`;
-    }
-  }, 1000);
-}
-
-function isResultOverlayVisible() {
-  const overlay = els.rankingOverlay;
-  if (!overlay || !isInGame) return false;
-  const style = window.getComputedStyle(overlay);
-  return style.display !== "none" && style.visibility !== "hidden" && overlay.offsetParent !== null;
-}
-
-function setupResultOverlayWatcher() {
-  if (!els.rankingOverlay || resultObserver) return;
-  const syncWatcher = () => {
-    if (isResultOverlayVisible()) startResultAutoReturnCountdown();
-    else clearResultAutoReturnTimer();
-  };
-  resultObserver = new MutationObserver(syncWatcher);
-  resultObserver.observe(els.rankingOverlay, { attributes: true, attributeFilter: ["style", "class"] });
-  setInterval(syncWatcher, 500);
+  setScreen("lobby");
 }
 
 function requireSignedInUser() {
   if (!currentUser) {
-    setScreen("auth", { syncRemote: false });
+    setScreen("auth");
     if (els.authError) els.authError.textContent = "先にGoogleアカウントでログインしてください。";
     return null;
   }
-  if (els.authError) els.authError.textContent = "";
   return currentUser;
 }
 
@@ -388,81 +173,51 @@ function getAccountPlayerName() {
   return (els.accountDisplayNameInput?.value.trim() || "") || savedAccountName || getGoogleDefaultName(user);
 }
 
-async function refreshMatchRecordUi(uid) {
-  if (!uid) {
-    if (els.recordCompletedMatches) els.recordCompletedMatches.textContent = "完走した対戦回数: 0回";
-    if (els.recordWins) els.recordWins.textContent = "1位回数: 0回";
-    return;
+async function reconcilePreviousRoomOnTakeover(prevRoomId, prevState) {
+  if (!prevRoomId || !currentUser) return null;
+  const snap = await get(roomRef(prevRoomId));
+  if (!snap.exists()) {
+    await sessionManager.setState("lobby", null);
+    return null;
   }
-  try {
-    const snap = await get(ref(db, `users/${uid}/stats`));
-    const stats = snap.exists() ? snap.val() || {} : {};
-    if (els.recordCompletedMatches) els.recordCompletedMatches.textContent = `完走した対戦回数: ${Number(stats.completedMatches) || 0}回`;
-    if (els.recordWins) els.recordWins.textContent = `1位回数: ${Number(stats.wins) || 0}回`;
-  } catch (err) {
-    console.error(err);
+  const room = normalizeRoom(snap.val(), prevRoomId);
+  if (!room || prevState === "result") {
+    // 結果画面や無効な部屋は離脱処理してロビーへ戻す
+    if (room) {
+      const nextPlayers = room.players.filter((p) => p.uid !== currentUser.uid);
+      if (nextPlayers.length === 0) await remove(roomRef(prevRoomId));
+      else await update(roomRef(prevRoomId), { players: nextPlayers });
+    }
+    await sessionManager.setState("lobby", null);
+    return null;
   }
+  // 待機中・対局中は元部屋への復帰を優先し、controller を新タブへ付け替え
+  await claimRoomController(db, prevRoomId, currentUser.uid, currentSessionId, { forceTakeover: true });
+  return { roomCode: prevRoomId, room };
 }
 
-function syncAccountUi(user, displayName = "") {
-  if (!user) {
-    savedAccountName = "";
-    if (els.accountUidInfo) els.accountUidInfo.textContent = "未ログイン";
-    if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = "";
-    if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
-    if (els.recordCompletedMatches) els.recordCompletedMatches.textContent = "完走した対戦回数: 0回";
-    if (els.recordWins) els.recordWins.textContent = "1位回数: 0回";
-    if (els.authStatusText) els.authStatusText.textContent = authInitialized ? "未ログイン" : "認証状態を確認中...";
-    return;
-  }
-  const googleName = getGoogleDefaultName(user);
-  const activeName = (displayName || savedAccountName || googleName).trim();
-  savedAccountName = activeName;
-  if (els.accountUidInfo) els.accountUidInfo.textContent = `Google名: ${googleName} / UID: ${user.uid.slice(0, 8)}...`;
-  if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = activeName;
-  if (els.authStatusText) els.authStatusText.textContent = `ログイン中: ${activeName}`;
-  if (els.authError) els.authError.textContent = "";
-}
-
-const roomBridgeCtx = {
-  getTabId: () => currentTabId,
-  getCurrentUser: () => currentUser,
-  getSavedAccountName: () => savedAccountName,
-  getActivePlayerName: () => activePlayerName,
-  isInGame: () => isInGame,
-  getStartingRoomCode: () => startingRoomCode,
-  clearGameStartTimer,
-  setGameSessionState: (patch) => {
-    if ("isInGame" in patch) isInGame = Boolean(patch.isInGame);
-    if ("startingRoomCode" in patch) startingRoomCode = patch.startingRoomCode;
-  },
-  clearCurrentRoom: () => { currentRoomCode = null; },
-  setScreen,
-  showLobbyStep,
-  renderWaitingRoom
-};
-
-async function joinGameRoomFromSession(roomCode, epoch = 0, isOwner = false) {
+async function joinGameRoomFromSession(roomCode, roomData = null) {
   if (!currentUser) return;
-  const snap = await get(roomRef(roomCode));
-  if (!snap.exists()) return;
-  const room = normalizeRoom(snap.val(), roomCode);
-  if (!room) return;
+  const snap = roomData ? null : await get(roomRef(roomCode));
+  const room = roomData || (snap?.exists() ? normalizeRoom(snap.val(), roomCode) : null);
+  if (!room) {
+    await sessionManager.setState("lobby", null);
+    showLobbyStep("login");
+    return;
+  }
   currentRoomCode = roomCode;
   activePlayerName = activePlayerName || savedAccountName || getGoogleDefaultName(currentUser);
   isInGame = true;
   startingRoomCode = null;
   attachRoomListener(roomCode);
-  setScreen("game", { syncRemote: false });
-
+  setScreen("game");
   const { mountGameScreen } = await import("./game.js");
   await mountGameScreen({
     roomCode,
     playerName: activePlayerName,
     playerUid: currentUser.uid,
-    tabId: currentTabId,
-    sessionEpoch: Number(epoch || sessionEpoch || 1),
-    sessionCoordinator,
+    sessionId: currentSessionId,
+    sessionManager,
     maxPlayers: room.maxPlayers,
     ffsEnabled: room.ffsEnabled,
     players: room.players.map((p) => p.name),
@@ -471,12 +226,7 @@ async function joinGameRoomFromSession(roomCode, epoch = 0, isOwner = false) {
       void leaveCurrentRoom().then(() => showLobbyStep("login"));
     }
   });
-  if (isOwner) {
-    await claimRoomController(db, roomCode, currentUser.uid, currentTabId, {
-      forceTakeover: true,
-      epoch: Number(epoch || sessionEpoch || 1)
-    });
-  }
+  await sessionManager.setState("playing", roomCode);
 }
 
 function attachRoomListener(roomCode) {
@@ -488,12 +238,13 @@ function attachRoomListener(roomCode) {
       currentRoomCode = null;
       isInGame = false;
       startingRoomCode = null;
+      if (sessionManager.canWrite()) await sessionManager.setState("lobby", null);
       showLobbyStep("login");
       return;
     }
     const room = normalizeRoom(snapshot.val(), roomCode);
     if (!room) return;
-    if (room.disconnectedSet.size > 0 && room.players.length !== room.rawPlayersCount) {
+    if (sessionManager.canWrite() && room.disconnectedSet.size > 0 && room.players.length !== room.rawPlayersCount) {
       await pruneDisconnectedPlayersFromRoom(roomCode, room);
       return;
     }
@@ -502,383 +253,272 @@ function attachRoomListener(roomCode) {
 }
 
 function renderWaitingRoom(room) {
-  if (!room) { showLobbyStep("login"); return; }
-  const roomCode = room.code, maxPlayers = Number(room.maxPlayers) || 0, isFull = hasRequiredPlayerCount(room);
-  const ffsText = room.ffsEnabled ? "FFS: あり" : "FFS: なし";
-  const handText = `初期手札: ${room.initialHandSize || 7}枚`;
+  if (!room) {
+    showLobbyStep("login");
+    return;
+  }
+  const roomCode = room.code;
+  const maxPlayers = Number(room.maxPlayers) || 0;
+  const isFull = hasRequiredPlayerCount(room);
   if (els.waitingCode) els.waitingCode.textContent = roomCode;
-  if (els.waitingCapacity) els.waitingCapacity.textContent = `定員: ${maxPlayers}人（現在 ${room.players.length} / ${maxPlayers} 人） / ${ffsText} / ${handText}`;
+  if (els.waitingCapacity) {
+    els.waitingCapacity.textContent = `定員: ${maxPlayers}人（現在 ${room.players.length} / ${maxPlayers} 人）`;
+  }
   if (els.waitingPlayerList) els.waitingPlayerList.innerHTML = "";
-
   const me = room.players.find((p) => (currentUser && p.uid === currentUser.uid) || p.name === activePlayerName);
   const myReady = Boolean(me && me.ready);
   if (els.toggleReadyBtn) {
     els.toggleReadyBtn.disabled = room.started || sessionLocked;
     els.toggleReadyBtn.textContent = myReady ? "準備完了（解除する）" : "準備完了";
-    els.toggleReadyBtn.classList.toggle("ready-active", myReady);
   }
-
-  let readyCount = 0;
   room.players.forEach((player, idx) => {
-    if (player.ready) readyCount += 1;
     const li = document.createElement("li");
-    const nameSpan = document.createElement("span");
-    nameSpan.textContent = `${idx + 1}. ${player.name}${idx === 0 ? "（ホスト）" : ""}`;
-    const badge = document.createElement("span");
-    badge.className = `ready-badge ${player.ready ? "ok" : "waiting"}`;
-    badge.textContent = player.ready ? "準備OK" : "準備中";
-    li.append(nameSpan, badge);
+    li.textContent = `${idx + 1}. ${player.name}${idx === 0 ? "（ホスト）" : ""} - ${player.ready ? "準備OK" : "準備中"}`;
     els.waitingPlayerList?.appendChild(li);
   });
-
   const allReady = areAllPlayersReady(room);
-  if (els.waitingReadyStatus) {
-    if (room.started || room.activeGamePlayers.length > 0) els.waitingReadyStatus.textContent = "ゲームを開始しています...";
-    else if (!isFull) els.waitingReadyStatus.textContent = `現在 ${room.players.length}/${maxPlayers}人（準備完了: ${readyCount}人 / 定員が集まり全員準備完了で自動開始）`;
-    else if (allReady) els.waitingReadyStatus.textContent = `全員の準備が完了しました（${readyCount}/${maxPlayers}人）。ゲームを開始します...`;
-    else els.waitingReadyStatus.textContent = `定員達成（${room.players.length}/${maxPlayers}人）/ 準備完了: ${readyCount}/${maxPlayers}人（全員が押すと自動開始）`;
-  }
-
   if ((allReady || room.started) && !isInGame && startingRoomCode !== roomCode && !gameStartTimerId && !sessionLocked) {
     const delayMs = isRoomHost(room, currentUser, activePlayerName) ? 100 : 350;
     gameStartTimerId = setTimeout(async () => {
       gameStartTimerId = null;
-      const ok = await ensureWritableSession("game", roomCode);
-      if (!ok) return;
-      await tryStartRoomGame(roomBridgeCtx, roomCode, room);
-      await sessionCoordinator.syncRoute("game", roomCode);
+      if (!sessionManager.canWrite()) return;
+      await tryStartRoomGame(
+        {
+          getTabId: () => currentSessionId,
+          getCurrentUser: () => currentUser,
+          getSavedAccountName: () => savedAccountName,
+          getActivePlayerName: () => activePlayerName,
+          isInGame: () => isInGame,
+          getStartingRoomCode: () => startingRoomCode,
+          clearGameStartTimer,
+          setGameSessionState: (patch) => {
+            if ("isInGame" in patch) isInGame = Boolean(patch.isInGame);
+            if ("startingRoomCode" in patch) startingRoomCode = patch.startingRoomCode;
+          },
+          clearCurrentRoom: () => {
+            currentRoomCode = null;
+          },
+          setScreen,
+          showLobbyStep,
+          renderWaitingRoom
+        },
+        roomCode,
+        room
+      );
+      await sessionManager.setState("playing", roomCode);
     }, delayMs);
   }
-  applySessionLockUi();
 }
 
 async function leaveCurrentRoom() {
   clearGameStartTimer();
-  clearResultAutoReturnTimer();
-  const targetCode = currentRoomCode, targetName = activePlayerName, targetUid = currentUser?.uid || "";
+  const targetCode = currentRoomCode;
+  const targetName = activePlayerName;
+  const targetUid = currentUser?.uid || "";
   currentRoomCode = null;
   activePlayerName = null;
   isInGame = false;
   startingRoomCode = null;
   detachRoomListener();
-  if (targetCode) await releaseRoomControllerIfOwner(targetCode, currentTabId);
-  if (targetCode && (targetUid || targetName)) {
-    try {
+
+  if (sessionManager.canWrite()) {
+    if (targetCode) await releaseRoomControllerIfOwner(targetCode, currentSessionId);
+    if (targetCode && (targetUid || targetName)) {
       const snap = await get(roomRef(targetCode));
       if (snap.exists()) {
         const room = normalizeRoom(snap.val(), targetCode);
         if (room) {
-          const nextPlayers = room.players
-            .filter((p) => (targetUid ? p.uid !== targetUid : true) && p.name !== targetName)
-            .map((p) => ({ ...p, ready: false }));
-          const nextActive = room.activeGamePlayers.filter((n) => n !== targetName);
-          const nextTurnOrder = room.turnOrder.filter((n) => n !== targetName);
+          const nextPlayers = room.players.filter(
+            (p) => (targetUid ? p.uid !== targetUid : true) && p.name !== targetName
+          );
           if (nextPlayers.length === 0) await remove(roomRef(targetCode));
-          else {
-            const updates = { players: nextPlayers, activeGamePlayers: nextActive, turnOrder: nextTurnOrder };
-            if (nextActive.length === 0) {
-              updates.started = false;
-              updates.gameState = null;
-              updates.turnOrder = [];
-              updates.controller = null;
-            }
-            await update(roomRef(targetCode), updates);
-          }
+          else await update(roomRef(targetCode), { players: nextPlayers });
         }
       }
-    } catch (err) {
-      console.error(err);
     }
-  }
-  await sessionCoordinator.syncRoute("lobby", null);
-}
-
-async function performLogout(isAuto = false) {
-  try {
-    await leaveCurrentRoom();
-    if (currentUser?.uid) await sessionCoordinator.releaseOwnLease(currentUser.uid);
-    sessionCoordinator.bindUser("");
-    await signOutGoogle();
-    currentUser = null;
-    syncAccountUi(null);
-    if (isAuto && els.authError) {
-      els.authError.textContent = "5分間操作がなかったため自動ログアウトしました。";
-    }
-    setScreen("auth", { syncRemote: false });
-  } catch (err) {
-    console.error(err);
+    // 退室・解散時は明示的に lobby へ戻し roomId をクリア
+    await sessionManager.setState("lobby", null);
   }
 }
 
-els.openAccountRecordBtn?.addEventListener("click", async () => {
-  if (sessionLocked) return;
-  const user = requireSignedInUser();
-  if (!user) return;
-  if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
-  showLobbyStep("account");
-  await refreshMatchRecordUi(user.uid);
-});
-
-els.backFromAccountBtn?.addEventListener("click", () => {
-  if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
-  showLobbyStep("login");
-});
-
-els.saveAccountNameBtn?.addEventListener("click", async () => {
-  if (sessionLocked) return;
-  const user = requireSignedInUser();
-  const nextName = els.accountDisplayNameInput?.value.trim() || "";
-  if (!user || !nextName) {
-    if (els.accountSaveStatus) els.accountSaveStatus.textContent = "表示名を入力してください。";
+function syncAccountUi(user, displayName = "") {
+  if (!user) {
+    savedAccountName = "";
+    if (els.authStatusText) els.authStatusText.textContent = authInitialized ? "未ログイン" : "認証状態を確認中...";
     return;
   }
-  if (!(await ensureWritableSession("account", currentRoomCode))) return;
-  try {
-    els.saveAccountNameBtn.disabled = true;
-    const saved = await loadOrSyncUserProfile(user, nextName);
-    activePlayerName = saved;
-    syncAccountUi(user, saved);
-    if (els.accountSaveStatus) els.accountSaveStatus.textContent = `保存しました: ${saved}`;
-  } catch (err) {
-    console.error(err);
-    if (els.accountSaveStatus) els.accountSaveStatus.textContent = "名前の保存に失敗しました。";
-  } finally {
-    els.saveAccountNameBtn.disabled = false;
-  }
-});
+  const activeName = (displayName || savedAccountName || getGoogleDefaultName(user)).trim();
+  savedAccountName = activeName;
+  if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = activeName;
+  if (els.authStatusText) els.authStatusText.textContent = `ログイン中: ${activeName}`;
+}
 
 els.googleLoginBtn?.addEventListener("click", async () => {
   loginInProgress = true;
   try {
-    if (els.authError) els.authError.textContent = "";
     els.googleLoginBtn.disabled = true;
     const { user, displayName } = await signInWithGoogle();
     currentUser = user;
-    sessionCoordinator.bindUser(user.uid);
-    const claimed = await sessionCoordinator.claimOrTakeover({ force: false, route: "lobby", roomCode: null });
-    sessionEpoch = Number(claimed.epoch || 1);
+    sessionManager.bindUser(user.uid);
+    const claimed = await sessionManager.claimSession({
+      uid: user.uid,
+      requestedState: "lobby",
+      requestedRoomId: null
+    });
     syncAccountUi(user, displayName);
-    await refreshMatchRecordUi(user.uid);
-    if (claimed.lease?.route && claimed.lease.route !== "lobby") {
-      await applyRemoteRoute({
-        route: claimed.lease.route,
-        roomCode: claimed.lease.roomCode || null,
-        epoch: sessionEpoch,
-        isOwner: claimed.lease.sessionId === currentTabId
-      });
-    } else {
+    if (!claimed.ok) {
       showLobbyStep("login");
+      return;
     }
-  } catch (err) {
-    console.error(err);
-    if (els.authError) els.authError.textContent = `Googleログインに失敗しました（${err?.code || "unknown"}）。`;
+    if (claimed.reason === "TAKEOVER_EXPIRED" && claimed.previousRoomId) {
+      const restored = await reconcilePreviousRoomOnTakeover(claimed.previousRoomId, claimed.previousState);
+      if (restored) {
+        if (restored.room.started) await joinGameRoomFromSession(restored.roomCode, restored.room);
+        else {
+          currentRoomCode = restored.roomCode;
+          activePlayerName = displayName;
+          attachRoomListener(restored.roomCode);
+          renderWaitingRoom(restored.room);
+          showLobbyStep("waiting");
+        }
+        return;
+      }
+    }
+    showLobbyStep("login");
   } finally {
     loginInProgress = false;
     els.googleLoginBtn.disabled = false;
   }
 });
 
+// 明示的ログアウトボタンでのみ Firebase Auth の signOut を実行
 els.googleLogoutBtn?.addEventListener("click", async () => {
-  try {
-    els.googleLogoutBtn.disabled = true;
-    await performLogout(false);
-  } finally {
-    els.googleLogoutBtn.disabled = false;
-  }
+  await leaveCurrentRoom();
+  sessionManager.bindUser("");
+  await signOutGoogle();
+  currentUser = null;
+  syncAccountUi(null);
+  setScreen("auth");
 });
 
-els.createRoomBtn?.addEventListener("click", async () => {
-  if (sessionLocked) return;
-  const name = getAccountPlayerName();
-  if (!name || !currentUser) return;
-  if (!(await ensureWritableSession("settings", null))) return;
-  activePlayerName = name;
-  await loadOrSyncUserProfile(currentUser, name);
+els.createRoomBtn?.addEventListener("click", () => {
+  if (sessionLocked || !sessionManager.canWrite()) return;
   showLobbyStep("settings");
 });
 
-els.joinRoomBtn?.addEventListener("click", async () => {
-  if (sessionLocked) return;
-  const name = getAccountPlayerName();
-  if (!name || !currentUser) return;
-  if (!(await ensureWritableSession("join", null))) return;
-  activePlayerName = name;
-  await loadOrSyncUserProfile(currentUser, name);
-  if (els.joinError) els.joinError.textContent = "";
-  if (els.joinCodeInput) els.joinCodeInput.value = "";
+els.joinRoomBtn?.addEventListener("click", () => {
+  if (sessionLocked || !sessionManager.canWrite()) return;
   showLobbyStep("join");
-  els.joinCodeInput?.focus();
 });
 
-els.backFromJoinBtn?.addEventListener("click", () => {
-  if (els.joinError) els.joinError.textContent = "";
-  showLobbyStep("login");
-});
-
-els.backFromSettingsBtn?.addEventListener("click", () => {
-  showLobbyStep("login");
-});
-
+els.backFromJoinBtn?.addEventListener("click", () => showLobbyStep("login"));
+els.backFromSettingsBtn?.addEventListener("click", () => showLobbyStep("login"));
 els.exitWaitingBtn?.addEventListener("click", async () => {
   await leaveCurrentRoom();
   showLobbyStep("login");
 });
 
-els.returnLobbyBtn?.addEventListener("click", () => {
-  clearResultAutoReturnTimer();
-});
-
 els.confirmJoinBtn?.addEventListener("click", async () => {
-  if (sessionLocked) return;
-  const playerName = activePlayerName || getAccountPlayerName();
+  if (sessionLocked || !sessionManager.canWrite() || !currentUser) return;
   const code = els.joinCodeInput?.value.trim() || "";
-  if (!playerName || !currentUser) return;
-  if (!/^\d{4}$/.test(code)) {
-    if (els.joinError) els.joinError.textContent = "4桁の数字を入力してください。";
-    els.joinCodeInput?.focus();
-    return;
+  if (!/^\d{4}$/.test(code)) return;
+  const playerName = getAccountPlayerName();
+  const snap = await get(roomRef(code));
+  const targetRoom = snap.exists() ? normalizeRoom(snap.val(), code) : null;
+  if (!targetRoom || targetRoom.started) return;
+
+  let nextPlayers = targetRoom.players;
+  if (!targetRoom.players.some((p) => p.uid === currentUser.uid)) {
+    nextPlayers = [...targetRoom.players, { uid: currentUser.uid, name: playerName, ready: false }];
+    await update(roomRef(code), { players: nextPlayers, started: false });
   }
-  if (!(await ensureWritableSession("waiting", code))) return;
-  try {
-    const snap = await get(roomRef(code));
-    const targetRoom = snap.exists() ? normalizeRoom(snap.val(), code) : null;
-    if (!targetRoom) {
-      if (els.joinError) els.joinError.textContent = `ルーム番号「${code}」が見つかりません。`;
-      return;
-    }
-    if (targetRoom.started || targetRoom.gameState || targetRoom.activeGamePlayers.length > 0) {
-      if (els.joinError) els.joinError.textContent = "このルームはゲーム中のため参加できません。";
-      return;
-    }
-    let nextPlayers = targetRoom.players;
-    if (!targetRoom.players.some((p) => (p.uid && p.uid === currentUser.uid) || p.name === playerName)) {
-      if (targetRoom.players.length >= targetRoom.maxPlayers) {
-        if (els.joinError) els.joinError.textContent = `このルームは満員（${targetRoom.maxPlayers}人）です。`;
-        return;
-      }
-      nextPlayers = [...targetRoom.players, { uid: currentUser.uid, name: playerName, ready: false }];
-      await update(roomRef(code), { players: nextPlayers, started: false });
-    }
-    await claimRoomController(db, code, currentUser.uid, currentTabId, {
-      forceTakeover: false,
-      epoch: sessionEpoch || 1
-    });
-    activePlayerName = playerName;
-    currentRoomCode = code;
-    if (els.joinError) els.joinError.textContent = "";
-    attachRoomListener(code);
-    renderWaitingRoom({ ...targetRoom, players: nextPlayers, started: false });
-    showLobbyStep("waiting");
-  } catch (err) {
-    console.error(err);
-    if (els.joinError) els.joinError.textContent = "通信エラーが発生しました。時間をおいて再度お試しください。";
-  }
+  await sessionManager.setState("waiting", code);
+  await claimRoomController(db, code, currentUser.uid, currentSessionId, { forceTakeover: true });
+  activePlayerName = playerName;
+  currentRoomCode = code;
+  attachRoomListener(code);
+  renderWaitingRoom({ ...targetRoom, players: nextPlayers });
+  showLobbyStep("waiting");
 });
 
 els.nextToWaitingBtn?.addEventListener("click", async () => {
-  if (sessionLocked) return;
-  const playerName = getAccountPlayerName() || activePlayerName;
-  if (!playerName || !currentUser) return;
+  if (sessionLocked || !sessionManager.canWrite() || !currentUser) return;
+  const playerName = getAccountPlayerName();
   const maxPlayers = Number(document.querySelector('input[name="player-count"]:checked')?.value) || 3;
   const ffsEnabled = document.querySelector('input[name="ffs-mode"]:checked')?.value === "on";
-  const initialHandSize = Number(document.querySelector('input[name="initial-hand-size"]:checked')?.value) === 3 ? 3 : 7;
-  try {
-    const syncedName = await loadOrSyncUserProfile(currentUser, playerName);
-    const allRoomsSnap = await get(ref(db, "rooms"));
-    const code = generateFourDigitCode(allRoomsSnap.exists() ? allRoomsSnap.val() : {});
-    if (!(await ensureWritableSession("waiting", code))) return;
-    const newRoom = {
-      code,
-      maxPlayers,
-      ffsEnabled,
-      initialHandSize,
-      started: false,
-      gameState: null,
-      controller: {
-        uid: currentUser.uid,
-        tabId: currentTabId,
-        epoch: sessionEpoch || 1,
-        lastActionAt: Date.now()
-      },
-      turnOrder: [],
-      activeGamePlayers: [],
-      players: [{ uid: currentUser.uid, name: syncedName, ready: false }],
-      createdAt: Date.now()
-    };
-    await set(roomRef(code), newRoom);
-    activePlayerName = syncedName;
-    currentRoomCode = code;
-    attachRoomListener(code);
-    renderWaitingRoom(newRoom);
-    showLobbyStep("waiting");
-  } catch (err) {
-    console.error(err);
-    if (els.lobbyError) els.lobbyError.textContent = "ルーム作成に失敗しました。通信環境を確認してください。";
-  }
+  const allRoomsSnap = await get(ref(db, "rooms"));
+  const code = generateFourDigitCode(allRoomsSnap.exists() ? allRoomsSnap.val() : {});
+  const newRoom = {
+    code,
+    maxPlayers,
+    ffsEnabled,
+    started: false,
+    gameState: null,
+    controller: { uid: currentUser.uid, sessionId: currentSessionId, lastActionAt: Date.now() },
+    turnOrder: [],
+    activeGamePlayers: [],
+    players: [{ uid: currentUser.uid, name: playerName, ready: false }],
+    createdAt: Date.now()
+  };
+  await set(roomRef(code), newRoom);
+  await sessionManager.setState("waiting", code);
+  activePlayerName = playerName;
+  currentRoomCode = code;
+  attachRoomListener(code);
+  renderWaitingRoom(newRoom);
+  showLobbyStep("waiting");
 });
 
 els.toggleReadyBtn?.addEventListener("click", async () => {
-  if (sessionLocked || !currentRoomCode || !activePlayerName || !currentUser) return;
-  if (!(await ensureWritableSession("waiting", currentRoomCode))) return;
-  try {
-    const snap = await get(roomRef(currentRoomCode));
-    const room = snap.exists() ? normalizeRoom(snap.val(), currentRoomCode) : null;
-    if (!room || room.started || room.gameState || room.activeGamePlayers.length > 0) return;
-    const nextPlayers = room.players.map((p) =>
-      (p.uid && p.uid === currentUser.uid) || p.name === activePlayerName
-        ? { ...p, uid: currentUser.uid, ready: !p.ready }
-        : p
-    );
-    const nextRoom = { ...room, players: nextPlayers };
-    const allReady = areAllPlayersReady(nextRoom);
-    await update(roomRef(currentRoomCode), {
-      players: nextPlayers,
-      started: allReady,
-      controller: {
-        uid: currentUser.uid,
-        tabId: currentTabId,
-        epoch: sessionEpoch || 1,
-        lastActionAt: Date.now()
-      }
-    });
-  } catch (err) {
-    console.error(err);
-  }
+  if (sessionLocked || !sessionManager.canWrite() || !currentRoomCode || !currentUser) return;
+  const snap = await get(roomRef(currentRoomCode));
+  const room = snap.exists() ? normalizeRoom(snap.val(), currentRoomCode) : null;
+  if (!room || room.started) return;
+  const nextPlayers = room.players.map((p) =>
+    p.uid === currentUser.uid ? { ...p, ready: !p.ready } : p
+  );
+  const allReady = areAllPlayersReady({ ...room, players: nextPlayers });
+  await update(roomRef(currentRoomCode), {
+    players: nextPlayers,
+    started: allReady,
+    controller: { uid: currentUser.uid, sessionId: currentSessionId, lastActionAt: Date.now() }
+  });
 });
 
 subscribeAuthState(async (user) => {
   authInitialized = true;
   if (loginInProgress) return;
   if (!user) {
-    if (currentRoomCode) await leaveCurrentRoom();
     currentUser = null;
-    sessionCoordinator.bindUser("");
+    sessionManager.bindUser("");
     syncAccountUi(null);
-    setScreen("auth", { syncRemote: false });
+    setScreen("auth");
     return;
   }
   currentUser = user;
-  sessionCoordinator.bindUser(user.uid);
-  try {
-    const syncedName = await loadOrSyncUserProfile(user);
-    syncAccountUi(currentUser, syncedName);
-  } catch (err) {
-    console.error(err);
-    syncAccountUi(currentUser);
+  sessionManager.bindUser(user.uid);
+  const syncedName = await loadOrSyncUserProfile(user);
+  syncAccountUi(user, syncedName);
+  const claimed = await sessionManager.claimSession({
+    uid: user.uid,
+    requestedState: "lobby",
+    requestedRoomId: null
+  });
+  if (claimed.ok && claimed.reason === "SAME_TAB_RESUME" && claimed.previousRoomId) {
+    const restored = await reconcilePreviousRoomOnTakeover(claimed.previousRoomId, claimed.previousState);
+    if (restored) {
+      if (restored.room.started) await joinGameRoomFromSession(restored.roomCode, restored.room);
+      else {
+        currentRoomCode = restored.roomCode;
+        activePlayerName = syncedName;
+        attachRoomListener(restored.roomCode);
+        renderWaitingRoom(restored.room);
+        showLobbyStep("waiting");
+      }
+      return;
+    }
   }
-  await refreshMatchRecordUi(currentUser.uid);
-  const snap = sessionCoordinator.getSnapshot();
-  if (snap.route && snap.route !== "auth") {
-    await applyRemoteRoute({
-      route: snap.route,
-      roomCode: snap.roomCode,
-      epoch: snap.epoch,
-      isOwner: !snap.locked
-    });
-  } else if (!isInGame) {
-    showLobbyStep("login", { syncRemote: false });
-  }
+  showLobbyStep("login");
 });
 
-setupResultOverlayWatcher();
-setScreen("auth", { syncRemote: false });
+setScreen("auth");

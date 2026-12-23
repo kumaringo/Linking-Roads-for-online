@@ -1,499 +1,439 @@
 import {
   get,
+  onDisconnect,
   onValue,
   ref,
   runTransaction,
+  serverTimestamp,
   update
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 
-export const CONTROLLER_IDLE_MS = 3 * 60 * 1000;
-export const AUTO_LOGOUT_IDLE_MS = 5 * 60 * 1000; // 自端末5分無操作で解除＆ログアウト
-export const SESSION_TTL_MS = 90 * 1000; // 電源落ち復旧用リース期限
-export const SESSION_HEARTBEAT_MS = 25 * 1000;
+export const HEARTBEAT_INTERVAL_MS = 12 * 1000; // 10〜15秒間隔
+export const SESSION_TIMEOUT_MS = 45 * 1000;    // 45秒タイムアウト
+export const CONTROLLER_IDLE_MS = 45 * 1000;
 
-const TAB_ID_STORAGE_KEY = "linking_roads_tab_id_v1";
+const SESSION_ID_KEY = "lr_active_session_id_v2";
 
-export function createTabId() {
+export function createSessionId() {
   try {
-    const existing = sessionStorage.getItem(TAB_ID_STORAGE_KEY);
+    const existing = sessionStorage.getItem(SESSION_ID_KEY);
     if (existing) return existing;
   } catch (_) {}
   const id =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? `tab_${crypto.randomUUID()}`
-      : `tab_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      ? `sess_${crypto.randomUUID()}`
+      : `sess_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   try {
-    sessionStorage.setItem(TAB_ID_STORAGE_KEY, id);
+    sessionStorage.setItem(SESSION_ID_KEY, id);
   } catch (_) {}
   return id;
 }
 
-export const createSessionId = createTabId;
+// 既存呼び出し互換用エイリアス
+export const createTabId = createSessionId;
+
+export function createServerClock(db) {
+  let offsetMs = 0;
+  let unsub = null;
+  try {
+    unsub = onValue(ref(db, ".info/serverTimeOffset"), (snap) => {
+      offsetMs = Number(snap.val() || 0);
+    });
+  } catch (_) {}
+  return {
+    now: () => Date.now() + offsetMs,
+    getOffset: () => offsetMs,
+    destroy: () => {
+      if (unsub) {
+        unsub();
+        unsub = null;
+      }
+    }
+  };
+}
+
+export function isSessionActive(session, nowServer) {
+  if (!session || !session.activeSessionId) return false;
+  if (session.online === false) return false;
+  const last = Number(session.lastHeartbeat || 0);
+  if (!last) return false;
+  return nowServer - last <= SESSION_TIMEOUT_MS;
+}
 
 export function isControllerStale(controller, now = Date.now(), idleMs = CONTROLLER_IDLE_MS) {
-  if (!controller || !controller.tabId) return true;
-  const lastAction = Number(controller.lastActionAt || 0);
-  if (!lastAction) return true;
-  return now - lastAction >= idleMs;
+  if (!controller || !controller.sessionId) return true;
+  const last = Number(controller.lastActionAt || 0);
+  if (!last) return true;
+  return now - last > idleMs;
 }
 
-export function isSessionLeaseExpired(lease, now = Date.now()) {
-  if (!lease || !lease.sessionId) return true;
-  const expiresAt = Number(lease.expiresAt || 0);
-  if (!expiresAt) return true;
-  return expiresAt < now;
-}
-
-export function createRemoteSessionCoordinator({
+export function createSessionManager({
   db,
-  tabId,
-  ttlMs = SESSION_TTL_MS,
-  heartbeatMs = SESSION_HEARTBEAT_MS,
-  idleTimeoutMs = AUTO_LOGOUT_IDLE_MS,
-  onStateChange,
-  onAutoNavigate,
-  onIdleLogout,
-  confirmTakeover
+  sessionId = createSessionId(),
+  onLock,
+  onUnlock,
+  onStateChange
 }) {
+  const clock = createServerClock(db);
   let currentUid = "";
-  let currentRoute = "auth";
-  let currentRoomCode = null;
-  let latestLease = null;
-  let unsubLease = null;
-  let heartbeatId = null;
-  let idleTimerId = null;
-  let lastActivityAt = Date.now();
-  let isSyncing = false;
-  let isSigningOut = false;
-  let lastNavigatedKey = "";
-  let lastSnapshotKey = "";
+  let latestSession = null;
+  let locked = false;
+  let lockReason = "";
+  let unsubSession = null;
+  let heartbeatTimer = null;
+  let watchdogTimer = null;
+  let disconnectRef = null;
+  let channel = null;
 
-  const deviceLabel = (() => {
-    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-    if (/iPhone|iPad|iPod/i.test(ua)) return "iOS";
-    if (/Macintosh|Mac OS X/i.test(ua)) return "Mac";
-    if (/Android/i.test(ua)) return "Android";
-    if (/Windows/i.test(ua)) return "Windows";
-    return "Browser";
-  })();
+  const sessionRef = (uid) => ref(db, `sessions/${uid}`);
 
-  function leaseRef(uid) {
-    return ref(db, `userSessions/${uid}`);
-  }
+  function getSnapshot() {
+    const nowServer = clock.now();
+    const active = isSessionActive(latestSession, nowServer);
+    const isOwner = Boolean(currentUid && latestSession?.activeSessionId === sessionId);
+    const state = latestSession?.state || "lobby";
+    const roomId = latestSession?.roomId || null;
+    const canTakeover = Boolean(currentUid && !isOwner && (state === "lobby" || !active));
 
-  function computeSnapshot() {
-    if (!currentUid) {
-      return {
-        locked: false,
-        canOperate: false,
-        canTakeover: false,
-        reason: "signed_out",
-        ownerSessionId: "",
-        ownerDevice: "",
-        route: "auth",
-        roomCode: null,
-        epoch: 0,
-        lease: null,
-        isSyncing
-      };
-    }
-    if (!latestLease || !latestLease.sessionId) {
-      return {
-        locked: false,
-        canOperate: !isSyncing,
-        canTakeover: false,
-        reason: isSyncing ? "syncing" : "unclaimed",
-        ownerSessionId: "",
-        ownerDevice: "",
-        route: currentRoute,
-        roomCode: currentRoomCode,
-        epoch: 0,
-        lease: null,
-        isSyncing
-      };
-    }
-    const isOwner = latestLease.sessionId === tabId;
-    const expired = isSessionLeaseExpired(latestLease);
-    const locked = !isOwner && !expired;
     return {
+      uid: currentUid,
+      sessionId,
+      activeSessionId: latestSession?.activeSessionId || null,
+      state,
+      roomId,
+      online: Boolean(latestSession?.online),
+      lastHeartbeat: Number(latestSession?.lastHeartbeat || 0),
+      isOwner,
+      active,
       locked,
-      canOperate: isOwner && !isSyncing,
-      canTakeover: !isOwner,
-      reason: isOwner ? (isSyncing ? "syncing" : "owner") : expired ? "expired" : "locked_by_other",
-      ownerSessionId: latestLease.sessionId,
-      ownerDevice: latestLease.deviceLabel || "他端末",
-      route: latestLease.route || "lobby",
-      roomCode: latestLease.roomCode || null,
-      epoch: Number(latestLease.epoch || 0),
-      lease: latestLease,
-      isSyncing
+      lockReason,
+      canTakeover
     };
   }
 
-  function emitSnapshot() {
-    const snap = computeSnapshot();
-    const key = JSON.stringify({
-      uid: currentUid,
-      locked: snap.locked,
-      canOperate: snap.canOperate,
-      canTakeover: snap.canTakeover,
-      reason: snap.reason,
-      ownerSessionId: snap.ownerSessionId,
-      route: snap.route,
-      roomCode: snap.roomCode,
-      epoch: snap.epoch,
-      isSyncing: snap.isSyncing
-    });
-    if (key !== lastSnapshotKey) {
-      lastSnapshotKey = key;
-      onStateChange?.(snap);
-    }
-    return snap;
+  function emitChange() {
+    onStateChange?.(getSnapshot());
   }
 
-  function clearTimers() {
-    if (heartbeatId) {
-      clearInterval(heartbeatId);
-      heartbeatId = null;
-    }
-    if (idleTimerId) {
-      clearTimeout(idleTimerId);
-      idleTimerId = null;
+  function stopHeartbeat() {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
     }
   }
 
-  async function releaseOwnLease(uid = currentUid) {
-    if (!uid) return;
-    try {
-      await runTransaction(leaseRef(uid), (curr) => {
-        if (!curr) return null;
-        if (curr.sessionId === tabId) return null;
-        return curr;
-      });
-    } catch (_) {}
-  }
-
-  async function triggerIdleLogout() {
-    if (!currentUid || isSigningOut) return;
-    isSigningOut = true;
-    clearTimers();
-    const uid = currentUid;
-    await releaseOwnLease(uid);
-    try {
-      await onIdleLogout?.();
-    } finally {
-      isSigningOut = false;
-      latestLease = null;
-      emitSnapshot();
+  function stopWatchdog() {
+    if (watchdogTimer) {
+      clearTimeout(watchdogTimer);
+      watchdogTimer = null;
     }
   }
 
-  function scheduleIdleLogout() {
-    if (idleTimerId) {
-      clearTimeout(idleTimerId);
-      idleTimerId = null;
+  function cancelDisconnect() {
+    if (disconnectRef) {
+      try { void disconnectRef.cancel(); } catch (_) {}
+      disconnectRef = null;
     }
-    if (!currentUid || isSigningOut) return;
-    const remaining = idleTimeoutMs - (Date.now() - lastActivityAt);
-    if (remaining <= 0) {
-      void triggerIdleLogout();
-      return;
-    }
-    idleTimerId = setTimeout(() => {
-      void triggerIdleLogout();
-    }, remaining);
   }
 
-  function startHeartbeat() {
-    if (heartbeatId) clearInterval(heartbeatId);
-    heartbeatId = setInterval(async () => {
-      if (!currentUid || isSigningOut) return;
-      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-      if (Date.now() - lastActivityAt >= idleTimeoutMs) {
-        await triggerIdleLogout();
+  function closeChannel() {
+    if (channel) {
+      try { channel.close(); } catch (_) {}
+      channel = null;
+    }
+  }
+
+  // 旧タブの即時自己ロック（UI遮断・書き込み停止・ハートビート停止）
+  function engageSelfLock(reason) {
+    stopHeartbeat();
+    stopWatchdog();
+    cancelDisconnect();
+    if (!locked || lockReason !== reason) {
+      locked = true;
+      lockReason = reason;
+      onLock?.(reason, getSnapshot());
+    }
+    emitChange();
+  }
+
+  function releaseSelfLock() {
+    if (locked) {
+      locked = false;
+      lockReason = "";
+      onUnlock?.(getSnapshot());
+    }
+    emitChange();
+  }
+
+  function resetWatchdog() {
+    stopWatchdog();
+    if (!currentUid || locked) return;
+    watchdogTimer = setTimeout(() => {
+      // ハートビート途絶が45秒続いた場合は自己ロック
+      engageSelfLock("heartbeat_timeout");
+    }, SESSION_TIMEOUT_MS);
+  }
+
+  function bindDisconnect(uid) {
+    cancelDisconnect();
+    if (!uid || locked) return;
+    // onDisconnect は online: false のみ（activeSessionId や state は丸ごと消さない）
+    disconnectRef = onDisconnect(sessionRef(uid));
+    void disconnectRef.update({ online: false });
+  }
+
+  function startHeartbeat(uid) {
+    stopHeartbeat();
+    heartbeatTimer = setInterval(async () => {
+      if (!uid || locked) return;
+      if (latestSession?.activeSessionId !== sessionId) {
+        engageSelfLock("session_mismatch");
         return;
       }
-      const now = Date.now();
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      const nowServer = clock.now();
       try {
-        await runTransaction(leaseRef(currentUid), (curr) => {
-          if (!curr || curr.sessionId !== tabId) return curr;
-          return {
-            ...curr,
-            updatedAt: now,
-            expiresAt: now + ttlMs
-          };
+        await update(sessionRef(uid), {
+          online: true,
+          lastHeartbeat: nowServer,
+          updatedAt: serverTimestamp()
         });
-      } catch (_) {}
-    }, heartbeatMs);
-  }
-
-  async function touchActivity({ route, roomCode } = {}) {
-    lastActivityAt = Date.now();
-    if (route) currentRoute = route;
-    if (roomCode !== undefined) currentRoomCode = roomCode;
-    scheduleIdleLogout();
-
-    if (!currentUid || isSigningOut) return;
-    if (!latestLease || latestLease.sessionId !== tabId) return;
-
-    const now = Date.now();
-    try {
-      await update(leaseRef(currentUid), {
-        route: currentRoute,
-        roomCode: currentRoomCode ?? null,
-        updatedAt: now,
-        expiresAt: now + ttlMs
-      });
-    } catch (_) {}
-  }
-
-  async function claimOrTakeover({ force = false, route, roomCode } = {}) {
-    if (!currentUid) return { ok: false, reason: "signed_out" };
-    const targetRoute = route || currentRoute || "lobby";
-    const targetRoomCode = roomCode !== undefined ? roomCode : currentRoomCode ?? null;
-
-    let existing = latestLease;
-    try {
-      const snap = await get(leaseRef(currentUid));
-      if (snap.exists()) existing = snap.val();
-    } catch (_) {}
-
-    const now = Date.now();
-    const isOwner = existing && existing.sessionId === tabId;
-    const expired = isSessionLeaseExpired(existing, now);
-
-    if (!isOwner && !expired && !force && typeof confirmTakeover === "function") {
-      const ok = await confirmTakeover(existing);
-      if (!ok) return { ok: false, reason: "cancelled" };
-    }
-
-    isSyncing = true;
-    emitSnapshot();
-    let nextEpoch = 1;
-    let committed = false;
-
-    try {
-      const tx = await runTransaction(leaseRef(currentUid), (curr) => {
-        const t = Date.now();
-        if (!curr) {
-          nextEpoch = 1;
-          return {
-            sessionId: tabId,
-            deviceLabel,
-            epoch: 1,
-            route: targetRoute,
-            roomCode: targetRoomCode,
-            updatedAt: t,
-            expiresAt: t + ttlMs
-          };
-        }
-        if (curr.sessionId === tabId) {
-          nextEpoch = Number(curr.epoch || 1);
-          return {
-            ...curr,
-            deviceLabel,
-            route: targetRoute,
-            roomCode: targetRoomCode,
-            updatedAt: t,
-            expiresAt: t + ttlMs
-          };
-        }
-        nextEpoch = Number(curr.epoch || 0) + 1;
-        return {
-          sessionId: tabId,
-          deviceLabel,
-          epoch: nextEpoch,
-          route: curr.route || targetRoute,
-          roomCode: curr.roomCode ?? targetRoomCode,
-          updatedAt: t,
-          expiresAt: t + ttlMs
-        };
-      });
-      committed = Boolean(tx.committed && tx.snapshot?.val()?.sessionId === tabId);
-      if (committed) {
-        const committedLease = tx.snapshot.val();
-        latestLease = committedLease;
-        currentRoute = committedLease.route || targetRoute;
-        currentRoomCode = committedLease.roomCode ?? null;
-        lastActivityAt = Date.now();
-        scheduleIdleLogout();
+        resetWatchdog();
+      } catch (_) {
+        // 書き込み失敗（ルール拒否・オフライン）時はそのままウォッチドッグでロック
       }
-    } finally {
-      isSyncing = false;
-      emitSnapshot();
-    }
+    }, HEARTBEAT_INTERVAL_MS);
+  }
 
-    return {
-      ok: committed,
-      epoch: nextEpoch,
-      lease: latestLease,
-      reason: committed ? "acquired" : "conflict"
+  function setupBroadcastChannel(uid) {
+    closeChannel();
+    if (!uid || typeof BroadcastChannel === "undefined") return;
+    channel = new BroadcastChannel(`lr_session_${uid}`);
+    channel.onmessage = (ev) => {
+      const msg = ev?.data;
+      if (msg?.type === "SESSION_CLAIMED" && msg.activeSessionId !== sessionId) {
+        if (latestSession) {
+          latestSession = { ...latestSession, activeSessionId: msg.activeSessionId };
+        }
+        engageSelfLock("taken_over_by_new_tab");
+      }
     };
   }
 
-  async function syncRoute(route, roomCode = null) {
-    currentRoute = route || "lobby";
-    currentRoomCode = roomCode ?? null;
-    if (!currentUid || isSigningOut) return false;
-    if (!latestLease || latestLease.sessionId !== tabId) return false;
-    const now = Date.now();
+  function bindUser(uid) {
+    if (unsubSession) {
+      unsubSession();
+      unsubSession = null;
+    }
+    stopHeartbeat();
+    stopWatchdog();
+    cancelDisconnect();
+    closeChannel();
+
+    currentUid = uid || "";
+    latestSession = null;
+    locked = false;
+    lockReason = "";
+
+    if (!currentUid) {
+      emitChange();
+      return;
+    }
+
+    setupBroadcastChannel(currentUid);
+
+    unsubSession = onValue(sessionRef(currentUid), (snap) => {
+      latestSession = snap.exists() ? snap.val() : null;
+      const ownerId = latestSession?.activeSessionId || null;
+
+      if (ownerId && ownerId !== sessionId) {
+        const nowServer = clock.now();
+        if (isSessionActive(latestSession, nowServer) || locked) {
+          engageSelfLock("session_mismatch");
+        } else {
+          // 期限切れの場合はロックは維持しつつ奪取可能状態へ
+          stopHeartbeat();
+          stopWatchdog();
+          cancelDisconnect();
+          locked = true;
+          lockReason = "expired_other_tab";
+          emitChange();
+        }
+        return;
+      }
+
+      if (ownerId === sessionId) {
+        releaseSelfLock();
+        bindDisconnect(currentUid);
+        startHeartbeat(currentUid);
+        resetWatchdog();
+        return;
+      }
+
+      emitChange();
+    });
+  }
+
+  /**
+   * runTransaction による奪取・ログイン判定
+   * - lobby: 新タブのログインを許可し activeSessionId を上書きして旧タブをロック
+   * - waiting / playing / result: 45秒以内なら拒否、45秒経過後なら奪取許可
+   * - 同一タブ再読み込み（F5）: sessionId 一致のため自己ロックせずに継続
+   */
+  async function claimSession({ uid = currentUid, requestedState = "lobby", requestedRoomId = null } = {}) {
+    if (!uid) return { ok: false, reason: "NO_UID" };
+    if (currentUid !== uid) bindUser(uid);
+
+    let outcome = "REJECTED";
+    let previousState = "lobby";
+    let previousRoomId = null;
+
+    const tx = await runTransaction(sessionRef(uid), (curr) => {
+      const nowServer = clock.now();
+      if (!curr || !curr.activeSessionId) {
+        outcome = "NEW_SESSION";
+        return {
+          activeSessionId: sessionId,
+          state: requestedState,
+          roomId: requestedRoomId,
+          online: true,
+          lastHeartbeat: nowServer,
+          updatedAt: serverTimestamp()
+        };
+      }
+
+      previousState = curr.state || "lobby";
+      previousRoomId = curr.roomId || null;
+
+      // 1. 同一タブ（F5再読み込み含む）
+      if (curr.activeSessionId === sessionId) {
+        outcome = "SAME_TAB_RESUME";
+        return {
+          ...curr,
+          online: true,
+          lastHeartbeat: nowServer,
+          updatedAt: serverTimestamp()
+        };
+      }
+
+      const active = isSessionActive(curr, nowServer);
+
+      // 2. ロビーなら新タブが上書きして旧タブをロック
+      if (previousState === "lobby") {
+        outcome = "TAKEOVER_LOBBY";
+        return {
+          ...curr,
+          activeSessionId: sessionId,
+          state: requestedState,
+          roomId: requestedRoomId,
+          online: true,
+          lastHeartbeat: nowServer,
+          updatedAt: serverTimestamp()
+        };
+      }
+
+      // 3. waiting / playing / result で 45秒以内なら別タブを拒否
+      if (active) {
+        outcome = "LOCKED_IN_MATCH";
+        return; // abort
+      }
+
+      // 4. 45秒経過で期限切れ → 奪取を許可（元部屋情報は previousRoomId に保持）
+      outcome = "TAKEOVER_EXPIRED";
+      return {
+        ...curr,
+        activeSessionId: sessionId,
+        state: previousState,
+        roomId: previousRoomId,
+        online: true,
+        lastHeartbeat: nowServer,
+        updatedAt: serverTimestamp()
+      };
+    });
+
+    const val = tx.snapshot?.val() || null;
+    const ok = Boolean(tx.committed && val?.activeSessionId === sessionId);
+
+    if (ok) {
+      latestSession = val;
+      releaseSelfLock();
+      bindDisconnect(uid);
+      startHeartbeat(uid);
+      resetWatchdog();
+      try {
+        channel?.postMessage({ type: "SESSION_CLAIMED", activeSessionId: sessionId });
+      } catch (_) {}
+    } else if (outcome === "LOCKED_IN_MATCH") {
+      engageSelfLock("locked_in_match");
+    }
+
+    return {
+      ok,
+      reason: outcome,
+      session: val,
+      previousState,
+      previousRoomId
+    };
+  }
+
+  async function setState(state, roomId = null) {
+    if (!currentUid || locked || latestSession?.activeSessionId !== sessionId) return false;
+    const nowServer = clock.now();
     try {
-      await update(leaseRef(currentUid), {
-        route: currentRoute,
-        roomCode: currentRoomCode,
-        updatedAt: now,
-        expiresAt: now + ttlMs
+      await update(sessionRef(currentUid), {
+        state,
+        roomId: roomId ?? null,
+        online: true,
+        lastHeartbeat: nowServer,
+        updatedAt: serverTimestamp()
       });
+      resetWatchdog();
       return true;
     } catch (_) {
       return false;
     }
   }
 
-  async function assertCanWrite() {
-    if (!currentUid) return { ok: false, reason: "signed_out" };
-    try {
-      const snap = await get(leaseRef(currentUid));
-      const lease = snap.exists() ? snap.val() : null;
-      latestLease = lease;
-      if (!lease || lease.sessionId !== tabId) {
-        emitSnapshot();
-        return { ok: false, reason: "not_owner", lease };
-      }
-      if (isSessionLeaseExpired(lease)) {
-        emitSnapshot();
-        return { ok: false, reason: "expired", lease };
-      }
-      lastActivityAt = Date.now();
-      scheduleIdleLogout();
-      return { ok: true, epoch: Number(lease.epoch || 0), lease };
-    } catch (_) {
-      return { ok: false, reason: "network_error", lease: latestLease };
-    }
+  function canWrite() {
+    if (!currentUid || locked) return false;
+    return latestSession?.activeSessionId === sessionId;
   }
-
-  function bindUser(uid) {
-    if (unsubLease) {
-      unsubLease();
-      unsubLease = null;
-    }
-    clearTimers();
-    currentUid = uid || "";
-    latestLease = null;
-    lastNavigatedKey = "";
-    lastSnapshotKey = "";
-
-    if (!currentUid) {
-      emitSnapshot();
-      return;
-    }
-
-    lastActivityAt = Date.now();
-    scheduleIdleLogout();
-    startHeartbeat();
-
-    unsubLease = onValue(leaseRef(currentUid), (snap) => {
-      latestLease = snap.exists() ? snap.val() : null;
-      const snapshot = emitSnapshot();
-
-      if (latestLease && latestLease.sessionId) {
-        const route = latestLease.route || "lobby";
-        const roomCode = latestLease.roomCode ? String(latestLease.roomCode) : null;
-        const navKey = `${currentUid}:${latestLease.epoch || 0}:${route}:${roomCode || ""}:${latestLease.sessionId}`;
-        if (navKey !== lastNavigatedKey) {
-          lastNavigatedKey = navKey;
-          onAutoNavigate?.({
-            uid: currentUid,
-            route,
-            roomCode,
-            epoch: Number(latestLease.epoch || 0),
-            isOwner: latestLease.sessionId === tabId,
-            snapshot
-          });
-        }
-      }
-    });
-  }
-
-  const onActivityDom = () => {
-    lastActivityAt = Date.now();
-    scheduleIdleLogout();
-  };
-  const onOnline = () => {
-    isSyncing = true;
-    emitSnapshot();
-    if (!currentUid) {
-      isSyncing = false;
-      emitSnapshot();
-      return;
-    }
-    void get(leaseRef(currentUid))
-      .then((snap) => {
-        latestLease = snap.exists() ? snap.val() : null;
-      })
-      .finally(() => {
-        isSyncing = false;
-        emitSnapshot();
-      });
-  };
-  const onOffline = () => {
-    isSyncing = true;
-    emitSnapshot();
-  };
-  const onPageHide = () => {
-    if (currentUid && latestLease?.sessionId === tabId) {
-      void update(leaseRef(currentUid), { updatedAt: Date.now() }).catch(() => {});
-    }
-  };
-
-  const events = ["pointerdown", "keydown", "touchstart"];
-  events.forEach((ev) => window.addEventListener(ev, onActivityDom, { passive: true }));
-  window.addEventListener("online", onOnline);
-  window.addEventListener("offline", onOffline);
-  window.addEventListener("pagehide", onPageHide);
 
   return {
-    tabId,
-    deviceLabel,
+    sessionId,
+    clock,
     bindUser,
-    claimOrTakeover,
-    syncRoute,
-    touchActivity,
-    releaseOwnLease,
-    assertCanWrite,
-    getSnapshot: computeSnapshot,
+    claimSession,
+    setState,
+    canWrite,
+    getSnapshot,
+    engageSelfLock,
     destroy() {
-      clearTimers();
-      if (unsubLease) {
-        unsubLease();
-        unsubLease = null;
+      stopHeartbeat();
+      stopWatchdog();
+      cancelDisconnect();
+      closeChannel();
+      clock.destroy();
+      if (unsubSession) {
+        unsubSession();
+        unsubSession = null;
       }
-      events.forEach((ev) => window.removeEventListener(ev, onActivityDom));
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
-      window.removeEventListener("pagehide", onPageHide);
     }
   };
 }
 
-export async function claimRoomController(
-  db,
-  roomCode,
-  uid,
-  tabId,
-  { forceTakeover = false, epoch = 1 } = {}
-) {
-  if (!db || !roomCode || !uid || !tabId) return { ok: false, reason: "INVALID_ARGS" };
+export async function claimRoomController(db, roomCode, uid, sessionId, { forceTakeover = false } = {}) {
+  if (!db || !roomCode || !uid || !sessionId) return { ok: false };
   const now = Date.now();
   const ctrlRef = ref(db, `rooms/${roomCode}/controller`);
   const tx = await runTransaction(ctrlRef, (curr) => {
     const stale = isControllerStale(curr, now, CONTROLLER_IDLE_MS);
-    const sameOwner = curr && curr.uid === uid && curr.tabId === tabId;
+    const sameOwner = curr && curr.uid === uid && curr.sessionId === sessionId;
     if (!curr || sameOwner || stale || forceTakeover) {
-      return { uid, tabId, epoch: Number(epoch || curr?.epoch || 1), lastActionAt: now };
+      return { uid, sessionId, lastActionAt: now };
     }
     return curr;
   });
   const finalCtrl = tx.snapshot?.val() || null;
-  return { ok: Boolean(tx.committed && finalCtrl?.tabId === tabId), controller: finalCtrl };
+  return { ok: Boolean(tx.committed && finalCtrl?.sessionId === sessionId), controller: finalCtrl };
 }

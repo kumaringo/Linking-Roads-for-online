@@ -72,10 +72,12 @@ export function createGameSyncController(ctx) {
         disconnectedPlayers: state.disconnectedPlayers
       }
     };
-    if (ctx.playerUid && ctx.tabId) {
+
+    const sid = ctx.sessionId || ctx.tabId;
+    if (ctx.playerUid && sid) {
       updates[`rooms/${roomCode}/controller`] = {
         uid: ctx.playerUid,
-        tabId: ctx.tabId,
+        sessionId: sid,
         lastActionAt: now
       };
     }
@@ -109,6 +111,7 @@ export function createGameSyncController(ctx) {
     playerName = config.playerName || "";
     if (!dbInstance || !roomCode) return;
 
+    // 最後の1人切断時にフラグ削除は行わず、disconnectedPlayers の参照は維持
     disconnectRef = ref(dbInstance, `rooms/${roomCode}/gameState/disconnectedPlayers/${playerName}`);
     onDisconnect(disconnectRef).set(true).catch((err) => console.error("onDisconnect error:", err));
 

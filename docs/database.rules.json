@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "sessions": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "rooms": {
+      ".read": "auth != null",
+      "$roomCode": {
+        ".write": "auth != null && root.child('sessions').child(auth.uid).child('activeSessionId').exists() && root.child('sessions').child(auth.uid).child('activeSessionId').val() === newData.child('controller').child('sessionId').val() && (now - root.child('sessions').child(auth.uid).child('lastHeartbeat').val()) <= 45000",
+        "controller": {
+          ".validate": "newData.hasChildren(['uid', 'sessionId', 'lastActionAt']) && newData.child('uid').val() === auth.uid"
+        }
+      }
+    }
+  }
+}
