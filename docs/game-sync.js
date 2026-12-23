@@ -1,4 +1,4 @@
-import { ref, get, update, onValue, onDisconnect } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
+import { ref, get, update, onValue } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 
 export function serializeCard(card) {
   if (!card) return null;
@@ -28,14 +28,11 @@ export function deserializeCard(card) {
 export function createGameSyncController(ctx) {
   let dbInstance = null;
   let roomCode = "";
-  let playerName = "";
   let unsubscribeGameState = null;
   let unsubscribeController = null;
-  let disconnectRef = null;
 
   function persist(state) {
     if (!dbInstance || !roomCode) return;
-    if (typeof ctx.canWriteController === "function" && !ctx.canWriteController()) return;
 
     const players = ctx.getAllPlayers();
     const serializedHands = {};
@@ -69,7 +66,7 @@ export function createGameSyncController(ctx) {
         resetPhase: state.resetPhase,
         resetTargetPlayer: state.resetTargetPlayer || "",
         selectedResetCardUid: state.selectedResetCardUid || "",
-        disconnectedPlayers: state.disconnectedPlayers
+        disconnectedPlayers: {}
       }
     };
 
@@ -85,15 +82,9 @@ export function createGameSyncController(ctx) {
     update(ref(dbInstance), updates).catch((err) => console.error("Firebase sync error:", err));
   }
 
-  function releaseDisconnect() {
-    if (disconnectRef) {
-      onDisconnect(disconnectRef).cancel().catch(() => {});
-      disconnectRef = null;
-    }
-  }
+  function releaseDisconnect() {}
 
   function detach() {
-    releaseDisconnect();
     if (typeof unsubscribeGameState === "function") {
       unsubscribeGameState();
       unsubscribeGameState = null;
@@ -108,12 +99,7 @@ export function createGameSyncController(ctx) {
     detach();
     dbInstance = config.db || null;
     roomCode = config.roomCode || "";
-    playerName = config.playerName || "";
     if (!dbInstance || !roomCode) return;
-
-    // 最後の1人切断時にフラグ削除は行わず、disconnectedPlayers の参照は維持
-    disconnectRef = ref(dbInstance, `rooms/${roomCode}/gameState/disconnectedPlayers/${playerName}`);
-    onDisconnect(disconnectRef).set(true).catch((err) => console.error("onDisconnect error:", err));
 
     const ctrlRef = ref(dbInstance, `rooms/${roomCode}/controller`);
     const ctrlSnap = await get(ctrlRef);

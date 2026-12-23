@@ -1,7 +1,7 @@
 import { ref, get, update, remove, runTransaction } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 import { db, getGoogleDefaultName } from "./auth.js";
 import { mountGameScreen } from "./game.js";
-import { CONTROLLER_IDLE_MS, isControllerStale } from "./session-lock.js";
+import { claimRoomController as claimControllerBase } from "./session-lock.js";
 
 export const roomRef = (code) => ref(db, `rooms/${code}`);
 export const controllerRef = (code) => ref(db, `rooms/${code}/controller`);
@@ -53,20 +53,12 @@ export function normalizePlayersList(rawPlayers) {
     .map((p) => ({ uid: typeof p.uid === "string" ? p.uid : "", name: p.name, ready: Boolean(p.ready) }));
 }
 
-export function getDisconnectedNames(rawGameState) {
-  const disc = rawGameState?.disconnectedPlayers;
-  if (!disc || typeof disc !== "object") return new Set();
-  return new Set(Object.entries(disc).filter(([, flag]) => Boolean(flag)).map(([name]) => name));
-}
-
 export function normalizeRoom(rawRoom, fallbackCode = "") {
   if (!rawRoom || typeof rawRoom !== "object") return null;
-  const disconnectedSet = getDisconnectedNames(rawRoom.gameState);
-  const rawPlayers = normalizePlayersList(rawRoom.players);
-  const players = rawPlayers.filter((p) => !disconnectedSet.has(p.name));
-  const activeGamePlayers = toStringArray(rawRoom.activeGamePlayers).filter((n) => !disconnectedSet.has(n));
+  const players = normalizePlayersList(rawRoom.players);
+  const activeGamePlayers = toStringArray(rawRoom.activeGamePlayers);
   const rawTurnOrder = rawRoom.gameState?.turnOrder ?? rawRoom.turnOrder;
-  const turnOrder = toStringArray(rawTurnOrder).filter((n) => !disconnectedSet.has(n));
+  const turnOrder = toStringArray(rawTurnOrder);
   const ffsEnabled = Boolean(rawRoom.ffsEnabled ?? rawRoom.gameState?.ffsEnabled);
   const rawHandSize = Number(rawRoom.initialHandSize ?? rawRoom.gameState?.initialHandSize);
   const initialHandSize = rawHandSize === 3 ? 3 : 7;
@@ -81,40 +73,19 @@ export function normalizeRoom(rawRoom, fallbackCode = "") {
     turnOrder,
     activeGamePlayers,
     players,
-    rawPlayersCount: rawPlayers.length,
-    disconnectedSet,
+    rawPlayersCount: players.length,
+    disconnectedSet: new Set(),
     createdAt: Number(rawRoom.createdAt) || Date.now()
   };
 }
 
-export async function claimRoomController(roomCode, uid, sessionId, { forceTakeover = false } = {}) {
-  if (!roomCode || !uid || !sessionId) return { ok: false, reason: "INVALID_ARGS" };
-  const now = Date.now();
-  const tx = await runTransaction(controllerRef(roomCode), (curr) => {
-    const stale = isControllerStale(curr, now, CONTROLLER_IDLE_MS);
-    const sameOwner = curr && curr.uid === uid && (curr.sessionId || curr.tabId) === sessionId;
-    if (!curr || sameOwner || stale || forceTakeover) {
-      return {
-        uid,
-        sessionId,
-        lastActionAt: now
-      };
-    }
-    return curr;
-  });
-  const finalCtrl = tx.snapshot?.val() || null;
-  const ownerId = finalCtrl?.sessionId || finalCtrl?.tabId;
-  const acquired = Boolean(tx.committed && finalCtrl && finalCtrl.uid === uid && ownerId === sessionId);
-  return { ok: acquired, controller: finalCtrl };
+export async function claimRoomController(roomCode, uid, sessionId) {
+  return claimControllerBase(db, roomCode, uid, sessionId);
 }
 
 export async function touchRoomController(roomCode, uid, sessionId) {
   if (!roomCode || !uid || !sessionId) return false;
-  const snap = await get(controllerRef(roomCode));
-  const curr = snap.val();
-  const ownerId = curr?.sessionId || curr?.tabId;
-  if (!curr || curr.uid !== uid || ownerId !== sessionId) return false;
-  await update(controllerRef(roomCode), { lastActionAt: Date.now() });
+  await update(controllerRef(roomCode), { uid, sessionId, lastActionAt: Date.now() });
   return true;
 }
 
@@ -143,37 +114,13 @@ export function isRoomHost(room, currentUser, activePlayerName) {
   return Boolean((currentUser && host.uid && host.uid === currentUser.uid) || host.name === activePlayerName);
 }
 
-export async function pruneDisconnectedPlayersFromRoom(roomCode, room) {
-  if (!roomCode || !room || room.disconnectedSet.size === 0 || room.players.length === room.rawPlayersCount) return;
-  try {
-    if (room.players.length === 0) {
-      await remove(roomRef(roomCode));
-      return;
-    }
-    const nextActive = room.activeGamePlayers.filter((n) => !room.disconnectedSet.has(n));
-    const nextTurnOrder = room.turnOrder.filter((n) => !room.disconnectedSet.has(n));
-    const updates = {
-      players: room.players.map((p) => ({ ...p, ready: false })),
-      activeGamePlayers: nextActive,
-      turnOrder: nextTurnOrder
-    };
-    if (nextActive.length === 0) {
-      updates.started = false;
-      updates.gameState = null;
-      updates.turnOrder = [];
-      updates.controller = null;
-    }
-    await update(roomRef(roomCode), updates);
-  } catch (err) {
-    console.error("Failed to prune disconnected players:", err);
-  }
-}
+export async function pruneDisconnectedPlayersFromRoom() {}
 
 export async function enterGameSession(ctx, roomCode, room, playerName, turnOrder) {
   const currentUser = ctx.getCurrentUser();
   if (!currentUser) return;
   const sessionId = ctx.getSessionId ? ctx.getSessionId() : ctx.getTabId();
-  await claimRoomController(roomCode, currentUser.uid, sessionId, { forceTakeover: false });
+  await claimRoomController(roomCode, currentUser.uid, sessionId);
 
   ctx.clearGameStartTimer?.();
   ctx.setGameSessionState({ isInGame: true, startingRoomCode: roomCode });
@@ -215,9 +162,7 @@ export async function enterGameSession(ctx, roomCode, room, playerName, turnOrde
           const latest = normalizeRoom(snap.val(), roomCode);
           const basePlayers = latest ? latest.players : room.players;
           const resetLobbyPlayers = basePlayers.map((p) => ({ ...p, ready: false }));
-          const remainingGame = (latest ? latest.activeGamePlayers : lobbyNames).filter(
-            (n) => n !== playerName && !latest?.disconnectedSet?.has(n)
-          );
+          const remainingGame = (latest ? latest.activeGamePlayers : lobbyNames).filter((n) => n !== playerName);
           const remainingTurnOrder = (latest?.turnOrder || resolvedOrder).filter((n) =>
             resetLobbyPlayers.some((p) => p.name === n)
           );
