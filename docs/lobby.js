@@ -76,6 +76,24 @@ let loginInProgress = false;
 let sessionLocked = false;
 let sessionLockReason = "";
 
+const PROTECTED_LOCK_STATES = new Set(["creating", "joining", "waiting", "playing"]);
+
+function isRemoteSessionProtected(remote, mySessionId) {
+  if (!remote || !remote.activeSessionId) return false;
+  if (remote.activeSessionId === mySessionId) return false;
+  const st = String(remote.state || "").toLowerCase();
+  if (PROTECTED_LOCK_STATES.has(st)) return true;
+  if (remote.roomId) return true;
+  return false;
+}
+
+function engageNewTabLock(reasonMsg = "別のタブ・端末がルーム設定/入室/待機/対局中のため、このタブはロックされました。") {
+  sessionLocked = true;
+  sessionLockReason = reasonMsg;
+  applySessionLockUi();
+}
+
+
 let lockOverlayEl = null;
 function ensureLockOverlay() {
   if (lockOverlayEl) return lockOverlayEl;
@@ -320,13 +338,19 @@ els.googleLoginBtn?.addEventListener("click", async () => {
     const { user, displayName } = await signInWithGoogle();
     currentUser = user;
     sessionManager.bindUser(user.uid);
+    const remote = await sessionManager.getRemoteSession(user.uid);
+    syncAccountUi(user, displayName);
+    if (isRemoteSessionProtected(remote, currentSessionId)) {
+      engageNewTabLock();
+      showLobbyStep("login");
+      return;
+    }
     // 別端末でログインした場合、常に新端末側が操作権を奪う
     await sessionManager.claimSession({
       uid: user.uid,
       requestedState: "lobby",
       requestedRoomId: null
     });
-    syncAccountUi(user, displayName);
     showLobbyStep("login");
   } finally {
     loginInProgress = false;
@@ -454,6 +478,11 @@ subscribeAuthState(async (user) => {
   const syncedName = await loadOrSyncUserProfile(user);
   syncAccountUi(user, syncedName);
   const remote = await sessionManager.getRemoteSession(user.uid);
+  if (isRemoteSessionProtected(remote, currentSessionId)) {
+    engageNewTabLock();
+    showLobbyStep("login");
+    return;
+  }
   const targetRoomId = remote?.roomId ?? currentRoomCode ?? null;
   await sessionManager.claimSession({
     uid: user.uid,
@@ -469,6 +498,10 @@ subscribeAuthState(async (user) => {
 async function reclaimOnReturn() {
   if (!currentUser || loginInProgress || sessionLocked) return;
   const remote = await sessionManager.getRemoteSession(currentUser.uid);
+  if (isRemoteSessionProtected(remote, currentSessionId)) {
+    engageNewTabLock();
+    return;
+  }
   const targetRoomId = remote?.roomId ?? currentRoomCode ?? null;
   await sessionManager.claimSession({
     uid: currentUser.uid,
