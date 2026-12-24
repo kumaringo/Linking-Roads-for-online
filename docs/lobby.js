@@ -81,10 +81,54 @@ const PROTECTED_LOCK_STATES = new Set(["creating", "joining", "waiting", "playin
 function isRemoteSessionProtected(remote, mySessionId) {
   if (!remote || !remote.activeSessionId) return false;
   if (remote.activeSessionId === mySessionId) return false;
+  if (isSessionExpired(remote)) return false;
   const st = String(remote.state || "").toLowerCase();
   if (PROTECTED_LOCK_STATES.has(st)) return true;
   if (remote.roomId) return true;
   return false;
+}
+
+
+const SESSION_HEARTBEAT_MS = 5000;
+const SESSION_STALE_MS = 15000;
+const ALLOW_STALE_GAME_LOGIN = true;
+let sessionHeartbeatId = null;
+
+function isSessionExpired(remote) {
+  if (!remote || !remote.activeSessionId) return true;
+  const st = String(remote.state || "").toLowerCase();
+  const isProtected = PROTECTED_LOCK_STATES.has(st) || Boolean(remote.roomId);
+  if (!isProtected) return false;
+  if (st === "playing" && !ALLOW_STALE_GAME_LOGIN) return false;
+  const lastSeen = Number(remote.heartbeatAt || remote.updatedAt || 0);
+  if (!lastSeen) return false;
+  return (Date.now() - lastSeen) > SESSION_STALE_MS;
+}
+
+function startSessionHeartbeat() {
+  stopSessionHeartbeat();
+  sessionHeartbeatId = setInterval(async () => {
+    if (!currentUser || sessionLocked || !sessionManager.canWrite()) return;
+    const snap = sessionManager.getSnapshot();
+    const st = snap?.state || (isInGame ? "playing" : currentRoomCode ? "waiting" : "lobby");
+    const rid = snap?.roomId ?? currentRoomCode ?? null;
+    const ok = await sessionManager.setState(st, rid);
+    if (!ok && currentUser && !sessionLocked && sessionManager.canWrite()) {
+      await update(ref(db, `sessions/${currentUser.uid}`), {
+        state: st,
+        roomId: rid ?? null,
+        heartbeatAt: Date.now(),
+        updatedAt: Date.now()
+      }).catch(() => {});
+    }
+  }, SESSION_HEARTBEAT_MS);
+}
+
+function stopSessionHeartbeat() {
+  if (sessionHeartbeatId) {
+    clearInterval(sessionHeartbeatId);
+    sessionHeartbeatId = null;
+  }
 }
 
 function engageNewTabLock(reasonMsg = "別のタブ・端末がルーム設定/入室/待機/対局中のため、このタブはロックされました。") {
@@ -122,6 +166,7 @@ const sessionManager = createSessionManager({
   db,
   sessionId: currentSessionId,
   onLock: () => {
+    stopSessionHeartbeat();
     sessionLocked = true;
     sessionLockReason = "別の端末・タブでログインされたため、この端末の操作はすべて停止しています。";
     applySessionLockUi();
@@ -129,6 +174,7 @@ const sessionManager = createSessionManager({
   onUnlock: () => {
     sessionLocked = false;
     sessionLockReason = "";
+    startSessionHeartbeat();
     applySessionLockUi();
   },
   onStateChange: () => {
@@ -351,6 +397,7 @@ els.googleLoginBtn?.addEventListener("click", async () => {
       requestedState: "lobby",
       requestedRoomId: null
     });
+    startSessionHeartbeat();
     showLobbyStep("login");
   } finally {
     loginInProgress = false;
@@ -534,4 +581,9 @@ function blockWhenLocked(ev) {
 
 ["click", "mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "keydown", "keyup", "wheel", "contextmenu"].forEach((evt) => {
   window.addEventListener(evt, blockWhenLocked, true);
+});
+
+
+window.addEventListener("pagehide", () => {
+  stopSessionHeartbeat();
 });
