@@ -78,6 +78,29 @@ let sessionLockReason = "";
 
 const PROTECTED_LOCK_STATES = new Set(["creating", "joining", "waiting", "playing"]);
 
+const SESSION_HEARTBEAT_MS = 5000;
+const SESSION_STALE_MS = 15000;
+const SESSION_EXPIRE_MS = 300000; // 5分：放置タブの完全失効ライン
+const SESSION_WARN_MS = 270000;   // 4分30秒：残り30秒カウントダウン通知開始
+const ALLOW_STALE_GAME_LOGIN = true;
+
+let sessionHeartbeatId = null;
+let lastActiveAt = Date.now();
+let sessionWarningTimerId = null;
+let sessionWarningIntervalId = null;
+let warningBannerEl = null;
+
+function isSessionExpired(remote) {
+  if (!remote || !remote.activeSessionId) return true;
+  const st = String(remote.state || "").toLowerCase();
+  const isProtected = PROTECTED_LOCK_STATES.has(st) || Boolean(remote.roomId);
+  if (!isProtected) return false;
+  if (st === "playing" && !ALLOW_STALE_GAME_LOGIN) return false;
+  const lastSeen = Number(remote.heartbeatAt || remote.updatedAt || 0);
+  if (!lastSeen) return false;
+  return (Date.now() - lastSeen) > SESSION_EXPIRE_MS;
+}
+
 function isRemoteSessionProtected(remote, mySessionId) {
   if (!remote || !remote.activeSessionId) return false;
   if (remote.activeSessionId === mySessionId) return false;
@@ -88,27 +111,93 @@ function isRemoteSessionProtected(remote, mySessionId) {
   return false;
 }
 
+function formatWaitDuration(ms) {
+  const sec = Math.ceil(ms / 1000);
+  if (sec >= 60 && sec % 60 === 0) return `${sec / 60}分`;
+  return `${sec}秒`;
+}
 
-const SESSION_HEARTBEAT_MS = 5000;
-const SESSION_STALE_MS = 15000;
-const ALLOW_STALE_GAME_LOGIN = true;
-let sessionHeartbeatId = null;
+function ensureWarningBanner() {
+  if (warningBannerEl) return warningBannerEl;
+  const el = document.createElement("div");
+  el.id = "session-expire-warning-banner";
+  el.setAttribute("role", "status");
+  el.setAttribute("aria-live", "polite");
+  el.style.position = "fixed";
+  el.style.right = "12px";
+  el.style.bottom = "12px";
+  el.style.zIndex = "99990";
+  el.style.maxWidth = "340px";
+  el.style.padding = "10px 14px";
+  el.style.borderRadius = "10px";
+  el.style.background = "rgba(15, 23, 42, 0.94)";
+  el.style.border = "1.5px solid #f59e0b";
+  el.style.color = "#fef3c7";
+  el.style.fontSize = "12px";
+  el.style.lineHeight = "1.45";
+  el.style.boxShadow = "0 6px 20px rgba(0, 0, 0, 0.45)";
+  el.style.display = "none";
+  el.style.pointerEvents = "auto";
+  document.body.appendChild(el);
+  warningBannerEl = el;
+  return warningBannerEl;
+}
 
-function isSessionExpired(remote) {
-  if (!remote || !remote.activeSessionId) return true;
-  const st = String(remote.state || "").toLowerCase();
-  const isProtected = PROTECTED_LOCK_STATES.has(st) || Boolean(remote.roomId);
-  if (!isProtected) return false;
-  if (st === "playing" && !ALLOW_STALE_GAME_LOGIN) return false;
-  const lastSeen = Number(remote.heartbeatAt || remote.updatedAt || 0);
-  if (!lastSeen) return false;
-  return (Date.now() - lastSeen) > SESSION_STALE_MS;
+function hideWarningBanner() {
+  if (sessionWarningIntervalId) {
+    clearInterval(sessionWarningIntervalId);
+    sessionWarningIntervalId = null;
+  }
+  if (warningBannerEl) {
+    warningBannerEl.style.display = "none";
+    warningBannerEl.textContent = "";
+  }
+}
+
+function startCountdownWarning() {
+  if (sessionLocked || !currentUser) return;
+  const banner = ensureWarningBanner();
+  const updateCountdown = () => {
+    if (sessionLocked || !currentUser) {
+      hideWarningBanner();
+      return;
+    }
+    const elapsed = Date.now() - lastActiveAt;
+    const remainingSec = Math.max(0, Math.ceil((SESSION_EXPIRE_MS - elapsed) / 1000));
+    if (remainingSec <= 0) {
+      hideWarningBanner();
+      engageExpiredTabLock();
+      return;
+    }
+    banner.textContent = `操作が一定時間ありません。残り${remainingSec}秒でこのタブは操作権を失います。`;
+    banner.style.display = "block";
+  };
+  updateCountdown();
+  if (sessionWarningIntervalId) clearInterval(sessionWarningIntervalId);
+  sessionWarningIntervalId = setInterval(updateCountdown, 1000);
+}
+
+function resetInactivityTimers() {
+  lastActiveAt = Date.now();
+  hideWarningBanner();
+  if (sessionWarningTimerId) {
+    clearTimeout(sessionWarningTimerId);
+    sessionWarningTimerId = null;
+  }
+  if (!currentUser || sessionLocked) return;
+  sessionWarningTimerId = setTimeout(() => {
+    startCountdownWarning();
+  }, SESSION_WARN_MS);
 }
 
 function startSessionHeartbeat() {
   stopSessionHeartbeat();
   sessionHeartbeatId = setInterval(async () => {
     if (!currentUser || sessionLocked || !sessionManager.canWrite()) return;
+    if ((Date.now() - lastActiveAt) > SESSION_EXPIRE_MS) {
+      engageExpiredTabLock();
+      return;
+    }
     const snap = sessionManager.getSnapshot();
     const st = snap?.state || (isInGame ? "playing" : currentRoomCode ? "waiting" : "lobby");
     const rid = snap?.roomId ?? currentRoomCode ?? null;
@@ -129,16 +218,15 @@ function stopSessionHeartbeat() {
     clearInterval(sessionHeartbeatId);
     sessionHeartbeatId = null;
   }
-}
-
-function formatWaitDuration(ms) {
-  const sec = Math.ceil(ms / 1000);
-  if (sec >= 60 && sec % 60 === 0) return `${sec / 60}分`;
-  return `${sec}秒`;
+  if (sessionWarningTimerId) {
+    clearTimeout(sessionWarningTimerId);
+    sessionWarningTimerId = null;
+  }
+  hideWarningBanner();
 }
 
 let lockOverlayEl = null;
-let lockMode = "default"; // "default" | "in-game-wait"
+let lockMode = "default"; // "default" | "in-game-wait" | "expired-tab"
 
 function ensureLockOverlay() {
   if (lockOverlayEl) return lockOverlayEl;
@@ -178,7 +266,7 @@ function renderLockOverlayContent() {
   const overlay = ensureLockOverlay();
   const titleEl = overlay.querySelector("#session-lock-title");
   const descEl = overlay.querySelector("#session-lock-desc");
-  const waitText = formatWaitDuration(SESSION_STALE_MS);
+  const waitText = formatWaitDuration(SESSION_EXPIRE_MS);
 
   if (lockMode === "in-game-wait") {
     if (titleEl) titleEl.textContent = "別タブでゲーム中です";
@@ -186,6 +274,13 @@ function renderLockOverlayContent() {
       descEl.textContent =
         sessionLockReason ||
         `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから再読み込みしてください。`;
+    }
+  } else if (lockMode === "expired-tab") {
+    if (titleEl) titleEl.textContent = "このタブは操作権を失いました";
+    if (descEl) {
+      descEl.textContent =
+        sessionLockReason ||
+        `一定時間（${waitText}）応答がなかったためセッションが無効化されました。再読み込みして復帰してください。`;
     }
   } else {
     if (titleEl) titleEl.textContent = "セッションがロックされています";
@@ -197,11 +292,24 @@ function renderLockOverlayContent() {
 }
 
 function engageNewTabLock(reasonMsg) {
-  const waitText = formatWaitDuration(SESSION_STALE_MS);
+  const waitText = formatWaitDuration(SESSION_EXPIRE_MS);
   const msg =
     reasonMsg ||
     `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから再読み込みしてください。`;
+  stopSessionHeartbeat();
   lockMode = "in-game-wait";
+  sessionLocked = true;
+  sessionLockReason = msg;
+  applySessionLockUi();
+}
+
+function engageExpiredTabLock(reasonMsg) {
+  const waitText = formatWaitDuration(SESSION_EXPIRE_MS);
+  const msg =
+    reasonMsg ||
+    `一定時間（${waitText}）応答がなかったため、このタブは操作権を失いました。再読み込みしてください。`;
+  stopSessionHeartbeat();
+  lockMode = "expired-tab";
   sessionLocked = true;
   sessionLockReason = msg;
   applySessionLockUi();
@@ -221,6 +329,7 @@ const sessionManager = createSessionManager({
     lockMode = "default";
     sessionLocked = false;
     sessionLockReason = "";
+    resetInactivityTimers();
     startSessionHeartbeat();
     applySessionLockUi();
   },
@@ -245,6 +354,7 @@ function applySessionLockUi() {
       root.removeAttribute("inert");
     }
   });
+  if (sessionLocked) hideWarningBanner();
   renderLockOverlayContent();
   overlay.style.display = sessionLocked ? "flex" : "none";
   if (els.authTabLockMsg) els.authTabLockMsg.textContent = sessionLocked ? sessionLockReason : "";
@@ -439,7 +549,7 @@ els.googleLoginBtn?.addEventListener("click", async () => {
       showLobbyStep("login");
       return;
     }
-    // 別端末でログインした場合、常に新端末側が操作権を奪う
+    resetInactivityTimers();
     await sessionManager.claimSession({
       uid: user.uid,
       requestedState: "lobby",
@@ -456,6 +566,7 @@ els.googleLoginBtn?.addEventListener("click", async () => {
 els.googleLogoutBtn?.addEventListener("click", async () => {
   if (sessionLocked) return;
   await leaveCurrentRoom();
+  stopSessionHeartbeat();
   sessionManager.bindUser("");
   await signOutGoogle();
   currentUser = null;
@@ -465,34 +576,40 @@ els.googleLogoutBtn?.addEventListener("click", async () => {
 
 els.createRoomBtn?.addEventListener("click", async () => {
   if (sessionLocked || !currentUser || !sessionManager.canWrite()) return;
+  resetInactivityTimers();
   await sessionManager.setState("creating", null);
   showLobbyStep("settings");
 });
 
 els.joinRoomBtn?.addEventListener("click", async () => {
   if (sessionLocked || !currentUser || !sessionManager.canWrite()) return;
+  resetInactivityTimers();
   await sessionManager.setState("joining", null);
   showLobbyStep("join");
 });
 
 els.backFromJoinBtn?.addEventListener("click", async () => {
   if (sessionLocked) return;
+  resetInactivityTimers();
   if (sessionManager.canWrite()) await sessionManager.setState("lobby", null);
   showLobbyStep("login");
 });
 els.backFromSettingsBtn?.addEventListener("click", async () => {
   if (sessionLocked) return;
+  resetInactivityTimers();
   if (sessionManager.canWrite()) await sessionManager.setState("lobby", null);
   showLobbyStep("login");
 });
 els.exitWaitingBtn?.addEventListener("click", async () => {
   if (sessionLocked) return;
+  resetInactivityTimers();
   await leaveCurrentRoom();
   showLobbyStep("login");
 });
 
 els.confirmJoinBtn?.addEventListener("click", async () => {
   if (sessionLocked || !currentUser || !sessionManager.canWrite()) return;
+  resetInactivityTimers();
   const code = els.joinCodeInput?.value.trim() || "";
   if (!/^\d{4}$/.test(code)) return;
   const playerName = getAccountPlayerName();
@@ -516,6 +633,7 @@ els.confirmJoinBtn?.addEventListener("click", async () => {
 
 els.nextToWaitingBtn?.addEventListener("click", async () => {
   if (sessionLocked || !currentUser || !sessionManager.canWrite()) return;
+  resetInactivityTimers();
   const playerName = getAccountPlayerName();
   const maxPlayers = Number(document.querySelector('input[name="player-count"]:checked')?.value) || 3;
   const ffsEnabled = document.querySelector('input[name="ffs-mode"]:checked')?.value === "on";
@@ -544,6 +662,7 @@ els.nextToWaitingBtn?.addEventListener("click", async () => {
 
 els.toggleReadyBtn?.addEventListener("click", async () => {
   if (sessionLocked || !currentRoomCode || !currentUser || !sessionManager.canWrite()) return;
+  resetInactivityTimers();
   const snap = await get(roomRef(currentRoomCode));
   const room = snap.exists() ? normalizeRoom(snap.val(), currentRoomCode) : null;
   if (!room || room.started) return;
@@ -563,6 +682,7 @@ subscribeAuthState(async (user) => {
   if (loginInProgress) return;
   if (!user) {
     currentUser = null;
+    stopSessionHeartbeat();
     sessionManager.bindUser("");
     syncAccountUi(null);
     setScreen("auth");
@@ -578,6 +698,7 @@ subscribeAuthState(async (user) => {
     showLobbyStep("login");
     return;
   }
+  resetInactivityTimers();
   const targetRoomId = remote?.roomId ?? currentRoomCode ?? null;
   await sessionManager.claimSession({
     uid: user.uid,
@@ -587,16 +708,23 @@ subscribeAuthState(async (user) => {
   if (targetRoomId) {
     await claimRoomController(db, targetRoomId, user.uid, currentSessionId);
   }
+  startSessionHeartbeat();
   showLobbyStep("login");
 });
 
 async function reclaimOnReturn() {
-  if (!currentUser || loginInProgress || sessionLocked) return;
+  if (!currentUser || loginInProgress) return;
+  if ((Date.now() - lastActiveAt) > SESSION_EXPIRE_MS) {
+    engageExpiredTabLock();
+    return;
+  }
+  if (sessionLocked) return;
   const remote = await sessionManager.getRemoteSession(currentUser.uid);
   if (isRemoteSessionProtected(remote, currentSessionId)) {
     engageNewTabLock();
     return;
   }
+  resetInactivityTimers();
   const targetRoomId = remote?.roomId ?? currentRoomCode ?? null;
   await sessionManager.claimSession({
     uid: currentUser.uid,
@@ -613,9 +741,20 @@ window.addEventListener("pageshow", (ev) => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && !sessionLocked) {
+  if (document.visibilityState === "visible") {
     reclaimOnReturn();
   }
+});
+
+["pointerdown", "keydown"].forEach((evt) => {
+  window.addEventListener(evt, () => {
+    if (!currentUser || sessionLocked) return;
+    if ((Date.now() - lastActiveAt) > SESSION_EXPIRE_MS) {
+      engageExpiredTabLock();
+      return;
+    }
+    resetInactivityTimers();
+  }, { passive: true });
 });
 
 setScreen("auth");
@@ -631,7 +770,6 @@ function blockWhenLocked(ev) {
 ["click", "mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "keydown", "keyup", "wheel", "contextmenu"].forEach((evt) => {
   window.addEventListener(evt, blockWhenLocked, true);
 });
-
 
 window.addEventListener("pagehide", () => {
   stopSessionHeartbeat();
