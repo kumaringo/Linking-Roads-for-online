@@ -137,16 +137,9 @@ function formatWaitDuration(ms) {
   return `${sec}秒`;
 }
 
-function engageNewTabLock(reasonMsg) {
-  const waitText = formatWaitDuration(SESSION_STALE_MS);
-  const msg = reasonMsg || `別タブ・別端末でゲーム中（またはルーム操作中）です。そちらを終了するか、${waitText}ほど待ってから再ログインしてください。`;
-  sessionLocked = true;
-  sessionLockReason = msg;
-  applySessionLockUi();
-}
-
-
 let lockOverlayEl = null;
+let lockMode = "default"; // "default" | "in-game-wait"
+
 function ensureLockOverlay() {
   if (lockOverlayEl) return lockOverlayEl;
   const el = document.createElement("div");
@@ -164,10 +157,54 @@ function ensureLockOverlay() {
   el.style.fontSize = "16px";
   el.style.lineHeight = "1.6";
   el.style.pointerEvents = "all";
-  el.textContent = "別の端末・タブでログインされたため、この端末の操作はすべて停止しています。";
+
+  el.innerHTML = `
+    <div style="max-width: 440px; width: 100%;">
+      <div id="session-lock-title" style="font-size: 20px; font-weight: 700; margin-bottom: 12px;"></div>
+      <div id="session-lock-desc" style="margin-bottom: 20px;"></div>
+      <button id="session-lock-reload-btn" type="button">再読み込み</button>
+    </div>
+  `;
+  el.querySelector("#session-lock-reload-btn")?.addEventListener("click", () => {
+    location.reload();
+  });
+
   document.body.appendChild(el);
   lockOverlayEl = el;
   return lockOverlayEl;
+}
+
+function renderLockOverlayContent() {
+  const overlay = ensureLockOverlay();
+  const titleEl = overlay.querySelector("#session-lock-title");
+  const descEl = overlay.querySelector("#session-lock-desc");
+  const waitText = formatWaitDuration(SESSION_STALE_MS);
+
+  if (lockMode === "in-game-wait") {
+    if (titleEl) titleEl.textContent = "別タブでゲーム中です";
+    if (descEl) {
+      descEl.textContent =
+        sessionLockReason ||
+        `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから再読み込みしてください。`;
+    }
+  } else {
+    if (titleEl) titleEl.textContent = "セッションがロックされています";
+    if (descEl) {
+      descEl.textContent =
+        sessionLockReason || "別の端末・タブでログインされたため、この端末の操作はすべて停止しています。";
+    }
+  }
+}
+
+function engageNewTabLock(reasonMsg) {
+  const waitText = formatWaitDuration(SESSION_STALE_MS);
+  const msg =
+    reasonMsg ||
+    `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから再読み込みしてください。`;
+  lockMode = "in-game-wait";
+  sessionLocked = true;
+  sessionLockReason = msg;
+  applySessionLockUi();
 }
 
 const sessionManager = createSessionManager({
@@ -175,11 +212,13 @@ const sessionManager = createSessionManager({
   sessionId: currentSessionId,
   onLock: () => {
     stopSessionHeartbeat();
+    lockMode = "default";
     sessionLocked = true;
     sessionLockReason = "別の端末・タブでログインされたため、この端末の操作はすべて停止しています。";
     applySessionLockUi();
   },
   onUnlock: () => {
+    lockMode = "default";
     sessionLocked = false;
     sessionLockReason = "";
     startSessionHeartbeat();
@@ -206,6 +245,7 @@ function applySessionLockUi() {
       root.removeAttribute("inert");
     }
   });
+  renderLockOverlayContent();
   overlay.style.display = sessionLocked ? "flex" : "none";
   if (els.authTabLockMsg) els.authTabLockMsg.textContent = sessionLocked ? sessionLockReason : "";
   if (els.lobbyError && sessionLocked) els.lobbyError.textContent = sessionLockReason;
@@ -582,6 +622,7 @@ setScreen("auth");
 
 function blockWhenLocked(ev) {
   if (!sessionLocked) return;
+  if (lockOverlayEl && lockOverlayEl.contains(ev.target)) return;
   ev.preventDefault();
   ev.stopPropagation();
   ev.stopImmediatePropagation?.();
