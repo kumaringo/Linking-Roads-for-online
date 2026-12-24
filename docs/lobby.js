@@ -131,9 +131,17 @@ function stopSessionHeartbeat() {
   }
 }
 
-function engageNewTabLock(reasonMsg = "別のタブ・端末がルーム設定/入室/待機/対局中のため、このタブはロックされました。") {
+function formatWaitDuration(ms) {
+  const sec = Math.ceil(ms / 1000);
+  if (sec >= 60 && sec % 60 === 0) return `${sec / 60}分`;
+  return `${sec}秒`;
+}
+
+function engageNewTabLock(reasonMsg) {
+  const waitText = formatWaitDuration(SESSION_STALE_MS);
+  const msg = reasonMsg || `別タブ・別端末でゲーム中（またはルーム操作中）です。そちらを終了するか、${waitText}ほど待ってから再ログインしてください。`;
   sessionLocked = true;
-  sessionLockReason = reasonMsg;
+  sessionLockReason = msg;
   applySessionLockUi();
 }
 
