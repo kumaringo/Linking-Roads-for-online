@@ -44,16 +44,8 @@ const els = {
   accountDisplayNameInput: document.getElementById("account-display-name-input"),
   saveAccountNameBtn: document.getElementById("save-account-name-btn"),
   accountSaveStatus: document.getElementById("account-save-status"),
-  accountAvatarImg: document.getElementById("account-avatar-img"),
-  accountAvatarPlaceholder: document.getElementById("account-avatar-placeholder"),
-  accountGoogleEmail: document.getElementById("account-google-email"),
-  accountCurrentName: document.getElementById("account-current-name"),
-  accountIconUrlHint: document.getElementById("account-icon-url-hint"),
   recordCompletedMatches: document.getElementById("record-completed-matches"),
   recordWins: document.getElementById("record-wins"),
-  recordTop2: document.getElementById("record-top2"),
-  recordWinRate: document.getElementById("record-win-rate"),
-  accountAchievementsList: document.getElementById("account-achievements-list"),
   lobbyError: document.getElementById("lobby-error"),
   createRoomBtn: document.getElementById("create-room-btn"),
   joinRoomBtn: document.getElementById("join-room-btn"),
@@ -557,48 +549,18 @@ async function leaveCurrentRoom() {
   }
 }
 
-function renderAccountAvatar(iconUrl, fallbackUrl = "") {
-  const url = String(iconUrl || fallbackUrl || "").trim();
-  const isSafeUrl = /^https?:\/\//i.test(url);
-  if (els.accountAvatarImg && els.accountAvatarPlaceholder) {
-    if (isSafeUrl) {
-      els.accountAvatarImg.src = url;
-      els.accountAvatarImg.style.display = "block";
-      els.accountAvatarPlaceholder.style.display = "none";
-      els.accountAvatarImg.onerror = () => {
-        els.accountAvatarImg.style.display = "none";
-        els.accountAvatarPlaceholder.style.display = "flex";
-      };
-    } else {
-      els.accountAvatarImg.removeAttribute("src");
-      els.accountAvatarImg.style.display = "none";
-      els.accountAvatarPlaceholder.style.display = "flex";
-    }
-  }
-  if (els.accountIconUrlHint) {
-    els.accountIconUrlHint.textContent = isSafeUrl ? `アイコンURL: ${url}` : "アイコン画像: 未設定";
-  }
-}
-
-function syncAccountUi(user, displayName = "", iconUrl = "") {
+function syncAccountUi(user, displayName = "") {
   if (!user) {
     savedAccountName = "";
     if (els.authStatusText) els.authStatusText.textContent = authInitialized ? "未ログイン" : "認証状態を確認中...";
     if (els.accountUidInfo) els.accountUidInfo.textContent = "未ログイン";
-    if (els.accountGoogleEmail) els.accountGoogleEmail.textContent = "Googleアカウント: 未ログイン";
-    if (els.accountCurrentName) els.accountCurrentName.textContent = "表示名: -";
-    renderAccountAvatar("", "");
     return;
   }
   const activeName = (displayName || savedAccountName || getGoogleDefaultName(user)).trim();
-  const emailText = user.email || "メール非公開";
   savedAccountName = activeName;
   if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = activeName;
-  if (els.authStatusText) els.authStatusText.textContent = `ログイン中: ${activeName} (${emailText})`;
-  if (els.accountUidInfo) els.accountUidInfo.textContent = `Googleアカウント: ${emailText} / 表示名: ${activeName}`;
-  if (els.accountGoogleEmail) els.accountGoogleEmail.textContent = `Googleアカウント: ${emailText}`;
-  if (els.accountCurrentName) els.accountCurrentName.textContent = `表示名: ${activeName}`;
-  renderAccountAvatar(iconUrl, user.photoURL || "");
+  if (els.authStatusText) els.authStatusText.textContent = `ログイン中: ${activeName}`;
+  if (els.accountUidInfo) els.accountUidInfo.textContent = activeName;
 }
 
 els.googleLoginBtn?.addEventListener("click", async () => {
@@ -634,55 +596,15 @@ els.googleLoginBtn?.addEventListener("click", async () => {
 async function loadAccountRecords(uid) {
   if (!uid) return;
   try {
-    const [recordsSnap, userSnap] = await Promise.all([
-      get(ref(db, `users/${uid}/records`)),
-      get(ref(db, `users/${uid}`))
-    ]);
-    const rec = recordsSnap.exists() ? recordsSnap.val() : {};
-    const userData = userSnap.exists() ? userSnap.val() : {};
+    const snap = await get(ref(db, `users/${uid}/records`));
+    const rec = snap.exists() ? snap.val() : {};
     const completed = Number(rec?.completedMatches ?? rec?.completed_matches ?? 0) || 0;
     const wins = Number(rec?.wins ?? 0) || 0;
-    const top2 = Number(rec?.top2 ?? rec?.top_two ?? 0) || 0;
-    const winRate = completed > 0 ? ((wins / completed) * 100).toFixed(1) : "0.0";
-
-    const iconUrl =
-      userData?.iconUrl ||
-      userData?.iconURL ||
-      userData?.avatarUrl ||
-      userData?.photoURL ||
-      rec?.iconUrl ||
-      "";
-    if (currentUser) {
-      syncAccountUi(currentUser, userData?.displayName || savedAccountName, iconUrl);
-    }
-
     if (els.recordCompletedMatches) {
       els.recordCompletedMatches.textContent = `完走した対戦回数: ${completed}回`;
     }
     if (els.recordWins) {
       els.recordWins.textContent = `1位回数: ${wins}回`;
-    }
-    if (els.recordTop2) {
-      els.recordTop2.textContent = `2位以内回数: ${top2}回`;
-    }
-    if (els.recordWinRate) {
-      els.recordWinRate.textContent = `勝率: ${winRate}%`;
-    }
-
-    const achievements = [
-      { label: "初完走：1回完走する", unlocked: completed >= 1 },
-      { label: "初勝利：1位を1回とる", unlocked: wins >= 1 },
-      { label: "常連プレイヤー：5回完走する", unlocked: completed >= 5 },
-      { label: "連勝街道：3回1位をとる", unlocked: wins >= 3 }
-    ];
-    if (els.accountAchievementsList) {
-      els.accountAchievementsList.innerHTML = "";
-      achievements.forEach((a) => {
-        const li = document.createElement("li");
-        li.className = `achievement-item ${a.unlocked ? "unlocked" : "locked"}`;
-        li.textContent = `${a.unlocked ? "達成" : "未達成"} - ${a.label}`;
-        els.accountAchievementsList.appendChild(li);
-      });
     }
   } catch (_) {
     // 読み込み失敗時は既存表示を維持
