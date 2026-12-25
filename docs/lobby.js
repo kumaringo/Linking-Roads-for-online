@@ -86,6 +86,7 @@ const ALLOW_STALE_GAME_LOGIN = true;
 
 let sessionHeartbeatId = null;
 let lastActiveAt = Date.now();
+let lastMoveResetAt = 0;
 let sessionWarningTimerId = null;
 let sessionWarningIntervalId = null;
 let warningBannerEl = null;
@@ -121,23 +122,36 @@ function ensureWarningBanner() {
   if (warningBannerEl) return warningBannerEl;
   const el = document.createElement("div");
   el.id = "session-expire-warning-banner";
-  el.setAttribute("role", "status");
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-live", "polite");
   el.style.position = "fixed";
-  el.style.right = "12px";
-  el.style.bottom = "12px";
+  el.style.inset = "0";
   el.style.zIndex = "99990";
-  el.style.maxWidth = "340px";
-  el.style.padding = "10px 14px";
-  el.style.borderRadius = "10px";
-  el.style.background = "rgba(15, 23, 42, 0.94)";
-  el.style.border = "1.5px solid #f59e0b";
-  el.style.color = "#fef3c7";
-  el.style.fontSize = "12px";
-  el.style.lineHeight = "1.45";
-  el.style.boxShadow = "0 6px 20px rgba(0, 0, 0, 0.45)";
+  el.style.background = "rgba(15, 23, 42, 0.88)";
   el.style.display = "none";
+  el.style.alignItems = "center";
+  el.style.justifyContent = "center";
+  el.style.padding = "24px";
   el.style.pointerEvents = "auto";
+
+  el.innerHTML = `
+    <div style="max-width: 520px; width: 100%; background: #0f172a; border: 2px solid #f59e0b; border-radius: 16px; padding: 28px 24px; text-align: center; color: #fef3c7; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);">
+      <div style="font-size: 20px; font-weight: 700; margin-bottom: 12px;">操作の確認</div>
+      <div style="font-size: 16px; line-height: 1.7; margin-bottom: 20px;">
+        操作・マウス移動が一定時間ありません。<br>
+        残り <span id="session-warn-countdown" style="font-size: 28px; font-weight: 800; color: #fbbf24;">30</span> 秒でこのタブは操作権を失います。<br>
+        <span style="font-size: 15px; color: #f8fafc;">続けるには下の「続ける」ボタンをクリックしてください。</span>
+      </div>
+      <button id="session-warn-continue-btn" type="button" style="padding: 12px 28px; font-size: 16px; font-weight: 700; border-radius: 10px; background: #f59e0b; color: #0f172a; border: none; cursor: pointer;">続ける</button>
+    </div>
+  `;
+
+  el.querySelector("#session-warn-continue-btn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    resetInactivityTimers();
+  });
+
   document.body.appendChild(el);
   warningBannerEl = el;
   return warningBannerEl;
@@ -150,13 +164,13 @@ function hideWarningBanner() {
   }
   if (warningBannerEl) {
     warningBannerEl.style.display = "none";
-    warningBannerEl.textContent = "";
   }
 }
 
 function startCountdownWarning() {
   if (sessionLocked || !currentUser) return;
   const banner = ensureWarningBanner();
+  const countdownEl = banner.querySelector("#session-warn-countdown");
   const updateCountdown = () => {
     if (sessionLocked || !currentUser) {
       hideWarningBanner();
@@ -169,8 +183,8 @@ function startCountdownWarning() {
       engageExpiredTabLock();
       return;
     }
-    banner.textContent = `操作が一定時間ありません。残り${remainingSec}秒でこのタブは操作権を失います。`;
-    banner.style.display = "block";
+    if (countdownEl) countdownEl.textContent = String(remainingSec);
+    banner.style.display = "flex";
   };
   updateCountdown();
   if (sessionWarningIntervalId) clearInterval(sessionWarningIntervalId);
@@ -188,6 +202,15 @@ function resetInactivityTimers() {
   sessionWarningTimerId = setTimeout(() => {
     startCountdownWarning();
   }, SESSION_WARN_MS);
+}
+
+function resetOnActivity() {
+  if (!currentUser || sessionLocked) return;
+  if ((Date.now() - lastActiveAt) > SESSION_EXPIRE_MS) {
+    engageExpiredTabLock();
+    return;
+  }
+  resetInactivityTimers();
 }
 
 function startSessionHeartbeat() {
@@ -247,10 +270,10 @@ function ensureLockOverlay() {
   el.style.pointerEvents = "all";
 
   el.innerHTML = `
-    <div style="max-width: 440px; width: 100%;">
-      <div id="session-lock-title" style="font-size: 20px; font-weight: 700; margin-bottom: 12px;"></div>
+    <div style="max-width: 480px; width: 100%;">
+      <div id="session-lock-title" style="font-size: 22px; font-weight: 700; margin-bottom: 12px;"></div>
       <div id="session-lock-desc" style="margin-bottom: 20px;"></div>
-      <button id="session-lock-reload-btn" type="button">再読み込み</button>
+      <button id="session-lock-reload-btn" type="button" style="padding: 12px 24px; font-size: 16px;">再読み込み</button>
     </div>
   `;
   el.querySelector("#session-lock-reload-btn")?.addEventListener("click", () => {
@@ -273,14 +296,14 @@ function renderLockOverlayContent() {
     if (descEl) {
       descEl.textContent =
         sessionLockReason ||
-        `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから再読み込みしてください。`;
+        `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから下の「再読み込み」ボタンをクリックしてください。`;
     }
   } else if (lockMode === "expired-tab") {
     if (titleEl) titleEl.textContent = "このタブは操作権を失いました";
     if (descEl) {
       descEl.textContent =
         sessionLockReason ||
-        `一定時間（${waitText}）応答がなかったためセッションが無効化されました。再読み込みして復帰してください。`;
+        `一定時間（${waitText}）応答がなかったためセッションが無効化されました。復帰するには下の「再読み込み」ボタンをクリックしてください。`;
     }
   } else {
     if (titleEl) titleEl.textContent = "セッションがロックされています";
@@ -295,7 +318,7 @@ function engageNewTabLock(reasonMsg) {
   const waitText = formatWaitDuration(SESSION_EXPIRE_MS);
   const msg =
     reasonMsg ||
-    `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから再読み込みしてください。`;
+    `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから下の「再読み込み」ボタンをクリックしてください。`;
   stopSessionHeartbeat();
   lockMode = "in-game-wait";
   sessionLocked = true;
@@ -307,7 +330,7 @@ function engageExpiredTabLock(reasonMsg) {
   const waitText = formatWaitDuration(SESSION_EXPIRE_MS);
   const msg =
     reasonMsg ||
-    `一定時間（${waitText}）応答がなかったため、このタブは操作権を失いました。再読み込みしてください。`;
+    `一定時間（${waitText}）応答がなかったため、このタブは操作権を失いました。復帰するには下の「再読み込み」ボタンをクリックしてください。`;
   stopSessionHeartbeat();
   lockMode = "expired-tab";
   sessionLocked = true;
@@ -359,7 +382,11 @@ function applySessionLockUi() {
   overlay.style.display = sessionLocked ? "flex" : "none";
   if (els.authTabLockMsg) els.authTabLockMsg.textContent = sessionLocked ? sessionLockReason : "";
   if (els.lobbyError && sessionLocked) els.lobbyError.textContent = sessionLockReason;
-  else if (els.lobbyError && !sessionLocked && els.lobbyError.textContent.includes("停止")) els.lobbyError.textContent = "";
+  else if (els.lobbyError && !sessionLocked) {
+    if (els.lobbyError.textContent.includes("停止") || els.lobbyError.textContent.includes("別タブ") || els.lobbyError.textContent.includes("操作権")) {
+      els.lobbyError.textContent = "";
+    }
+  }
 }
 
 const detachRoomListener = () => {
@@ -526,12 +553,14 @@ function syncAccountUi(user, displayName = "") {
   if (!user) {
     savedAccountName = "";
     if (els.authStatusText) els.authStatusText.textContent = authInitialized ? "未ログイン" : "認証状態を確認中...";
+    if (els.accountUidInfo) els.accountUidInfo.textContent = "未ログイン";
     return;
   }
   const activeName = (displayName || savedAccountName || getGoogleDefaultName(user)).trim();
   savedAccountName = activeName;
   if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = activeName;
   if (els.authStatusText) els.authStatusText.textContent = `ログイン中: ${activeName}`;
+  if (els.accountUidInfo) els.accountUidInfo.textContent = `プレイヤー: ${activeName}（UID: ${user.uid}）`;
 }
 
 els.googleLoginBtn?.addEventListener("click", async () => {
@@ -560,6 +589,68 @@ els.googleLoginBtn?.addEventListener("click", async () => {
   } finally {
     loginInProgress = false;
     if (!sessionLocked) els.googleLoginBtn.disabled = false;
+  }
+});
+
+
+async function loadAccountRecords(uid) {
+  if (!uid) return;
+  try {
+    const snap = await get(ref(db, `users/${uid}/records`));
+    const rec = snap.exists() ? snap.val() : {};
+    const completed = Number(rec?.completedMatches ?? rec?.completed_matches ?? 0) || 0;
+    const wins = Number(rec?.wins ?? 0) || 0;
+    if (els.recordCompletedMatches) {
+      els.recordCompletedMatches.textContent = `完走した対戦回数: ${completed}回`;
+    }
+    if (els.recordWins) {
+      els.recordWins.textContent = `1位回数: ${wins}回`;
+    }
+  } catch (_) {
+    // 読み込み失敗時は既存表示を維持
+  }
+}
+
+els.openAccountRecordBtn?.addEventListener("click", async () => {
+  if (sessionLocked) return;
+  const user = requireSignedInUser();
+  if (!user) return;
+  resetInactivityTimers();
+  if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
+  await loadAccountRecords(user.uid);
+  showLobbyStep("account");
+});
+
+els.backFromAccountBtn?.addEventListener("click", () => {
+  if (sessionLocked) return;
+  resetInactivityTimers();
+  if (els.accountSaveStatus) els.accountSaveStatus.textContent = "";
+  showLobbyStep("login");
+});
+
+els.saveAccountNameBtn?.addEventListener("click", async () => {
+  if (sessionLocked) return;
+  const user = requireSignedInUser();
+  if (!user) return;
+  resetInactivityTimers();
+  const nextName = (els.accountDisplayNameInput?.value || "").trim();
+  if (!nextName) {
+    if (els.accountSaveStatus) els.accountSaveStatus.textContent = "表示名を入力してください。";
+    return;
+  }
+  try {
+    if (els.saveAccountNameBtn) els.saveAccountNameBtn.disabled = true;
+    await update(ref(db, `users/${user.uid}`), {
+      displayName: nextName,
+      updatedAt: Date.now()
+    });
+    savedAccountName = nextName;
+    syncAccountUi(user, nextName);
+    if (els.accountSaveStatus) els.accountSaveStatus.textContent = "表示名を保存しました。";
+  } catch (_) {
+    if (els.accountSaveStatus) els.accountSaveStatus.textContent = "保存に失敗しました。";
+  } finally {
+    if (els.saveAccountNameBtn && !sessionLocked) els.saveAccountNameBtn.disabled = false;
   }
 });
 
@@ -692,6 +783,7 @@ subscribeAuthState(async (user) => {
   sessionManager.bindUser(user.uid);
   const syncedName = await loadOrSyncUserProfile(user);
   syncAccountUi(user, syncedName);
+  await loadAccountRecords(user.uid);
   const remote = await sessionManager.getRemoteSession(user.uid);
   if (isRemoteSessionProtected(remote, currentSessionId)) {
     engageNewTabLock();
@@ -747,15 +839,15 @@ document.addEventListener("visibilitychange", () => {
 });
 
 ["pointerdown", "keydown"].forEach((evt) => {
-  window.addEventListener(evt, () => {
-    if (!currentUser || sessionLocked) return;
-    if ((Date.now() - lastActiveAt) > SESSION_EXPIRE_MS) {
-      engageExpiredTabLock();
-      return;
-    }
-    resetInactivityTimers();
-  }, { passive: true });
+  window.addEventListener(evt, resetOnActivity, { passive: true });
 });
+
+window.addEventListener("mousemove", () => {
+  const now = Date.now();
+  if (now - lastMoveResetAt < 1000) return;
+  lastMoveResetAt = now;
+  resetOnActivity();
+}, { passive: true });
 
 setScreen("auth");
 

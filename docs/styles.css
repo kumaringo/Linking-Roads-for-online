@@ -55,6 +55,7 @@ body.in-game {
 
 .screen.active {
   display: block;
+  pointer-events: auto;
 }
 
 .screen:not(.active) {
