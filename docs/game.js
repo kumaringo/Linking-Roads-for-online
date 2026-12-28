@@ -127,7 +127,8 @@ function findNextAliveIndex(fromIndex) {
 function advanceTurn(nextPenalty = 0) {
   if (hasControlLock()) return;
   currentTurnIndex = findNextAliveIndex(currentTurnIndex);
-  hasDrawnThisTurn = false; pendingPenaltyCount = nextPenalty; pendingPlacement = null; selectedHandCard = null; dragState = null;
+  hasDrawnThisTurn = false; pendingPenaltyCount = Math.max(0, Number(nextPenalty) || 0);
+  pendingPlacement = null; selectedHandCard = null; dragState = null;
   persistGuarded();
   requestRender();
 }
@@ -186,7 +187,9 @@ function confirmPendingPlacement() {
     if (!isGameFinished) advanceTurn(0);
     return;
   }
-  advanceTurn(placedCard.num > 0 ? pendingPenaltyCount + placedCard.num : 0);
+  const outgoingPenalty = placedCard.num > 0 ? pendingPenaltyCount + placedCard.num : 0;
+  pendingPenaltyCount = 0;
+  advanceTurn(outgoingPenalty);
 }
 
 function performPassForPlayer(viewer) {
@@ -371,7 +374,9 @@ const viewCallbacks = {
       if (!isGameFinished) advanceTurn(0);
       return;
     }
-    advanceTurn(chosen.num > 0 ? pendingPenaltyCount + chosen.num : 0);
+    const outgoingPenalty = chosen.num > 0 ? pendingPenaltyCount + chosen.num : 0;
+    pendingPenaltyCount = 0;
+    advanceTurn(outgoingPenalty);
   },
   onClearResetCard: () => { if (hasControlLock()) return; selectedResetCardUid = null; persistGuarded(); requestRender(); }
 };
