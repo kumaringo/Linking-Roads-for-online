@@ -27,6 +27,7 @@ let consecutivePassCount = 0, firstPassPlayerName = null, finishedOrder = [], ra
 let isGameFinished = false, finishReason = "", resetPhase = "none", resetTargetPlayer = null;
 let selectedResetCardUid = null, disconnectedPlayers = {}, selectedHandCard = null;
 let passBadges = {};
+let lastPassedPlayerName = null, lastPassAt = 0;
 let boardPanX = 0, boardPanY = 0, boardScale = 1, dragState = null, pendingPlacement = null;
 let spectateChoiceMade = false, inspectedPlayerName = "", controllerInfo = null;
 
@@ -102,7 +103,7 @@ function getSyncSnapshot() {
     sharedDeck, handsByPlayer, boardCells, currentTurnIndex, hasDrawnThisTurn, pendingPenaltyCount,
     lastConnectorName, lastPlacedCell, boardResetNotice, consecutivePassCount, firstPassPlayerName,
     finishedOrder, rankings, isGameFinished, finishReason, resetPhase, resetTargetPlayer,
-    selectedResetCardUid, disconnectedPlayers: {}
+    selectedResetCardUid, lastPassedPlayerName, lastPassAt, disconnectedPlayers: {}
   };
 }
 
@@ -288,6 +289,8 @@ function confirmPendingPlacement() {
 
 function performPassForPlayer(viewer) {
   if (hasControlLock()) return;
+  lastPassedPlayerName = viewer;
+  lastPassAt = Date.now();
   showPassBadge(viewer);
   if (!firstPassPlayerName) firstPassPlayerName = viewer;
   consecutivePassCount += 1;
@@ -372,6 +375,13 @@ function applySnapshot(raw) {
   rankings = Array.isArray(raw.rankings) ? raw.rankings : []; isGameFinished = Boolean(raw.isGameFinished);
   finishReason = raw.finishReason || ""; resetPhase = raw.resetPhase || "none"; resetTargetPlayer = raw.resetTargetPlayer || null;
   selectedResetCardUid = raw.selectedResetCardUid || null;
+  if (raw.lastPassedPlayerName && Number(raw.lastPassAt) > lastPassAt) {
+    lastPassedPlayerName = raw.lastPassedPlayerName;
+    lastPassAt = Number(raw.lastPassAt);
+    if (Date.now() - lastPassAt < 2000) {
+      showPassBadge(lastPassedPlayerName);
+    }
+  }
   disconnectedPlayers = {};
   if (isGameFinished || resetPhase === "selecting_card" || hasControlLock()) {
     pendingPlacement = null;
@@ -520,24 +530,40 @@ const viewCallbacks = {
 };
 
 function syncPassBadgesInDom() {
-  if (!els.otherPlayersEl) return;
-  const cards = els.otherPlayersEl.querySelectorAll(".other-player-card");
-  cards.forEach((cardEl) => {
-    const titleEl = cardEl.querySelector(".other-player-title");
-    const titleText = titleEl?.textContent || "";
-    const matchedPlayer = Object.keys(passBadges).find((name) => passBadges[name] && titleText.includes(name));
-    let badgeEl = cardEl.querySelector(".pass-status-badge");
-    if (matchedPlayer) {
-      if (!badgeEl) {
-        badgeEl = document.createElement("div");
-        badgeEl.className = "pass-status-badge";
-        badgeEl.textContent = "パス";
-        cardEl.appendChild(badgeEl);
+  const activeNames = Object.keys(passBadges).filter((name) => passBadges[name]);
+  if (els.otherPlayersEl) {
+    const cards = els.otherPlayersEl.querySelectorAll(".other-player-card");
+    cards.forEach((cardEl) => {
+      const titleEl = cardEl.querySelector(".other-player-title");
+      const titleText = titleEl?.textContent || "";
+      const matchedPlayer = activeNames.find((name) => titleText.includes(name));
+      let badgeEl = cardEl.querySelector(".pass-status-badge");
+      if (matchedPlayer) {
+        if (!badgeEl) {
+          badgeEl = document.createElement("div");
+          badgeEl.className = "pass-status-badge";
+          badgeEl.textContent = "パス";
+          cardEl.appendChild(badgeEl);
+        }
+      } else if (badgeEl) {
+        badgeEl.remove();
       }
-    } else if (badgeEl) {
-      badgeEl.remove();
+    });
+  }
+  const viewerName = getViewerName();
+  let selfBadge = document.getElementById("self-pass-status-badge");
+  if (viewerName && passBadges[viewerName]) {
+    if (!selfBadge && els.handLabelEl?.parentElement) {
+      selfBadge = document.createElement("span");
+      selfBadge.id = "self-pass-status-badge";
+      selfBadge.className = "pass-status-badge";
+      selfBadge.textContent = "パス";
+      selfBadge.style.marginLeft = "8px";
+      els.handLabelEl.parentElement.appendChild(selfBadge);
     }
-  });
+  } else if (selfBadge) {
+    selfBadge.remove();
+  }
 }
 
 function renderAll() {
