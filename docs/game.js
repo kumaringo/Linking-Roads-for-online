@@ -364,10 +364,13 @@ const viewCallbacks = {
     if (hand.length === 1 && hasBlackEdge(chosen)) { boardResetNotice = "スペシャルを含むカードではあがれません。別のカードを選択してください。"; persistGuarded(); requestRender(); return; }
     handsByPlayer = { ...handsByPlayer, [viewer]: hand.filter((c) => c.uid !== chosen.uid) };
     boardCells = { [cellKey(0, 0)]: { gx: 0, gy: 0, card: { ...chosen, rotation: 0 } } };
-    lastPlacedCell = { gx: 0, gy: 0 }; consecutivePassCount = 0; firstPassPlayerName = null; resetPhase = "none"; resetTargetPlayer = null; selectedResetCardUid = null; selectedHandCard = null; pendingPlacement = null; boardResetNotice = "";
+    lastPlacedCell = { gx: 0, gy: 0 };
+    lastConnectorName = viewer;
+    consecutivePassCount = 0; firstPassPlayerName = null; resetPhase = "none"; resetTargetPlayer = null; selectedResetCardUid = null; selectedHandCard = null; pendingPlacement = null; boardResetNotice = "";
     const players = getAllPlayers();
     const viewerIdx = players.indexOf(viewer);
     const baseIdx = viewerIdx >= 0 ? viewerIdx : currentTurnIndex;
+    const nextPenalty = chosen.num > 0 ? Number(chosen.num) : 0;
     if (handsByPlayer[viewer].length === 0) {
       const nextOrder = finishedOrder.includes(viewer) ? [...finishedOrder] : [...finishedOrder, viewer];
       finishedOrder = nextOrder;
@@ -377,9 +380,7 @@ const viewCallbacks = {
       if (!isGameFinished) advanceTurn(0, baseIdx);
       return;
     }
-    const outgoingPenalty = chosen.num > 0 ? pendingPenaltyCount + chosen.num : 0;
-    pendingPenaltyCount = 0;
-    advanceTurn(outgoingPenalty, baseIdx);
+    advanceTurn(nextPenalty, baseIdx);
   },
   onClearResetCard: () => { if (hasControlLock()) return; selectedResetCardUid = null; persistGuarded(); requestRender(); }
 };

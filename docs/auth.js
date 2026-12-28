@@ -41,6 +41,8 @@ export async function loadOrSyncUserProfile(user, customName = "") {
   const existingName = typeof existing?.displayName === "string" ? existing.displayName.trim() : "";
   const googleName = getGoogleDefaultName(user);
   const displayName = (customName || existingName || googleName).trim();
+  const now = Date.now();
+  const firstLoginAt = typeof existing?.firstLoginAt === "number" ? existing.firstLoginAt : now;
 
   await update(userRef(user.uid), {
     uid: user.uid,
@@ -48,7 +50,8 @@ export async function loadOrSyncUserProfile(user, customName = "") {
     displayName,
     email: user.email || "",
     photoURL: user.photoURL || "",
-    lastLoginAt: Date.now()
+    firstLoginAt,
+    lastLoginAt: now
   });
 
   return displayName;

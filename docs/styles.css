@@ -222,7 +222,6 @@ button:disabled {
   color: #4b5563;
 }
 
-/* --- ゲーム画面 --- */
 .game-header {
   display: flex;
   flex-wrap: wrap;
@@ -618,56 +617,37 @@ button:disabled {
   opacity: 0.95;
 }
 
-@media (max-width: 640px) {
-  body {
-    padding: 6px;
-  }
+/* --- アカウント設定・記録レイアウト --- */
+.account-profile-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
 
-  .screen {
-    padding: 12px;
-    border-radius: 10px;
-  }
+.account-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 2px solid #111827;
+  flex-shrink: 0;
+}
 
-  body.in-game #game-screen.active {
-    padding: 8px;
-  }
+.account-profile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 
-  .other-player-card {
-    padding: 4px 6px;
-  }
+.account-google-name {
+  font-size: 16px;
+  font-weight: 700;
+  color: #111827;
+}
 
-  .other-player-title {
-    font-size: 10px;
-  }
-
-  .mini-card-back {
-    width: 12px;
-    height: 18px;
-  }
-
-  .side-action-panel {
-    width: 104px;
-    gap: 5px;
-  }
-
-  .side-action-panel button {
-    padding: 6px 4px;
-    font-size: 10px;
-  }
-
-  .hand-arrow-btn {
-    width: 28px;
-    height: 62px;
-    font-size: 12px;
-  }
-
-  .hand-viewport {
-    height: 66px;
-    gap: 8px;
-  }
-
-  .game-card-tile.hand-card {
-    width: 58px;
-    height: 58px;
-  }
+.account-divider {
+  border: 0;
+  border-top: 2px solid #111827;
+  margin: 14px 0;
 }

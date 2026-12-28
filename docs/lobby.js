@@ -39,6 +39,9 @@ const els = {
   googleLoginBtn: document.getElementById("google-login-btn"),
   googleLogoutBtn: document.getElementById("google-logout-btn"),
   accountUidInfo: document.getElementById("account-uid-info"),
+  accountAvatarImg: document.getElementById("account-avatar-img"),
+  accountGoogleName: document.getElementById("account-google-name"),
+  accountFirstLoginDate: document.getElementById("account-first-login-date"),
   openAccountRecordBtn: document.getElementById("open-account-record-btn"),
   backFromAccountBtn: document.getElementById("back-to-login-from-account-btn"),
   accountDisplayNameInput: document.getElementById("account-display-name-input"),
@@ -90,6 +93,13 @@ let lastMoveResetAt = 0;
 let sessionWarningTimerId = null;
 let sessionWarningIntervalId = null;
 let warningBannerEl = null;
+
+function formatDateJa(ts) {
+  const num = Number(ts);
+  if (!num || Number.isNaN(num)) return "-";
+  const d = new Date(num);
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+}
 
 function isSessionExpired(remote) {
   if (!remote || !remote.activeSessionId) return true;
@@ -249,7 +259,7 @@ function stopSessionHeartbeat() {
 }
 
 let lockOverlayEl = null;
-let lockMode = "default"; // "default" | "in-game-wait" | "expired-tab"
+let lockMode = "default";
 
 function ensureLockOverlay() {
   if (lockOverlayEl) return lockOverlayEl;
@@ -554,13 +564,25 @@ function syncAccountUi(user, displayName = "") {
     savedAccountName = "";
     if (els.authStatusText) els.authStatusText.textContent = authInitialized ? "未ログイン" : "認証状態を確認中...";
     if (els.accountUidInfo) els.accountUidInfo.textContent = "未ログイン";
+    if (els.accountGoogleName) els.accountGoogleName.textContent = "未ログイン";
+    if (els.accountFirstLoginDate) els.accountFirstLoginDate.textContent = "初回ログイン日: -";
+    if (els.accountAvatarImg) {
+      els.accountAvatarImg.removeAttribute("src");
+      els.accountAvatarImg.style.display = "none";
+    }
     return;
   }
-  const activeName = (displayName || savedAccountName || getGoogleDefaultName(user)).trim();
+  const googleName = getGoogleDefaultName(user);
+  const activeName = (displayName || savedAccountName || googleName).trim();
   savedAccountName = activeName;
   if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = activeName;
   if (els.authStatusText) els.authStatusText.textContent = `ログイン中: ${activeName}`;
   if (els.accountUidInfo) els.accountUidInfo.textContent = activeName;
+  if (els.accountGoogleName) els.accountGoogleName.textContent = googleName;
+  if (els.accountAvatarImg && user.photoURL) {
+    els.accountAvatarImg.src = user.photoURL;
+    els.accountAvatarImg.style.display = "block";
+  }
 }
 
 els.googleLoginBtn?.addEventListener("click", async () => {
@@ -573,6 +595,7 @@ els.googleLoginBtn?.addEventListener("click", async () => {
     sessionManager.bindUser(user.uid);
     const remote = await sessionManager.getRemoteSession(user.uid);
     syncAccountUi(user, displayName);
+    await loadAccountRecords(user.uid);
     if (isRemoteSessionProtected(remote, currentSessionId)) {
       engageNewTabLock();
       showLobbyStep("login");
@@ -592,12 +615,37 @@ els.googleLoginBtn?.addEventListener("click", async () => {
   }
 });
 
-
 async function loadAccountRecords(uid) {
   if (!uid) return;
   try {
-    const snap = await get(ref(db, `users/${uid}/records`));
-    const rec = snap.exists() ? snap.val() : {};
+    const userSnap = await get(ref(db, `users/${uid}`));
+    const userData = userSnap.exists() ? userSnap.val() : {};
+
+    const photoUrl = typeof userData?.photoURL === "string" && userData.photoURL.trim()
+      ? userData.photoURL.trim()
+      : (currentUser?.photoURL || "");
+    const googleName = typeof userData?.googleDisplayName === "string" && userData.googleDisplayName.trim()
+      ? userData.googleDisplayName.trim()
+      : (currentUser ? getGoogleDefaultName(currentUser) : "未ログイン");
+    const firstLoginTs = userData?.firstLoginAt ?? userData?.createdAt ?? null;
+
+    if (els.accountAvatarImg) {
+      if (photoUrl) {
+        els.accountAvatarImg.src = photoUrl;
+        els.accountAvatarImg.style.display = "block";
+      } else {
+        els.accountAvatarImg.removeAttribute("src");
+        els.accountAvatarImg.style.display = "none";
+      }
+    }
+    if (els.accountGoogleName) {
+      els.accountGoogleName.textContent = googleName;
+    }
+    if (els.accountFirstLoginDate) {
+      els.accountFirstLoginDate.textContent = `初回ログイン日: ${formatDateJa(firstLoginTs)}`;
+    }
+
+    const rec = userData?.records || userData?.stats || {};
     const completed = Number(rec?.completedMatches ?? rec?.completed_matches ?? 0) || 0;
     const wins = Number(rec?.wins ?? 0) || 0;
     if (els.recordCompletedMatches) {

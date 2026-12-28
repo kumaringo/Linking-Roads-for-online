@@ -52,6 +52,22 @@
         <button id="back-to-login-from-account-btn" class="secondary" type="button">ロビーに戻る</button>
       </div>
 
+      <div class="account-profile-group">
+        <img id="account-avatar-img" class="account-avatar" src="" alt="Googleアカウントアイコン" style="display: none;" />
+        <div class="account-profile-meta">
+          <div id="account-google-name" class="account-google-name">未ログイン</div>
+          <div id="account-first-login-date" class="hint">初回ログイン日: -</div>
+        </div>
+      </div>
+
+      <hr class="account-divider" />
+
+      <div class="field">
+        <label>実績</label>
+        <div id="record-completed-matches" class="hint">完走した対戦回数: 0回</div>
+        <div id="record-wins" class="hint">1位回数: 0回</div>
+      </div>
+
       <div class="field">
         <label for="account-display-name-input">表示名設定</label>
         <div class="btn-row" style="margin-top: 6px;">
@@ -64,12 +80,6 @@
           <button id="save-account-name-btn" class="secondary" type="button">名前を保存</button>
         </div>
         <div id="account-save-status" class="hint"></div>
-      </div>
-
-      <div class="field">
-        <label>対戦記録（完走のみカウント）</label>
-        <div id="record-completed-matches" class="hint">完走した対戦回数: 0回</div>
-        <div id="record-wins" class="hint">1位回数: 0回</div>
       </div>
     </div>
 
