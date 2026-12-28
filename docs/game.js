@@ -158,20 +158,16 @@ function finishIfSoloRemaining(viewer, nextOrder) {
   }
 }
 
-function hasAnyValidPlacementForAnyCard(cells) {
-  const cellEntries = Object.values(cells || {});
-  if (cellEntries.length === 0) return true;
-  const candidateKeys = new Set();
+function hasAnyOpenAdjacentSpot(cells) {
+  const entries = Object.values(cells || {});
+  if (entries.length === 0) return true;
   const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-  for (const entry of cellEntries) {
+  for (const entry of entries) {
     for (const [dx, dy] of dirs) {
-      const nx = entry.gx + dx;
-      const ny = entry.gy + dy;
-      const k = cellKey(nx, ny);
-      if (!cells[k]) candidateKeys.add(k);
+      if (!cells[cellKey(entry.gx + dx, entry.gy + dy)]) return true;
     }
   }
-  return candidateKeys.size > 0;
+  return false;
 }
 
 function confirmPendingPlacement() {
@@ -208,7 +204,9 @@ function confirmPendingPlacement() {
 
   const outgoingPenalty = placedCard.num > 0 ? pendingPenaltyCount + placedCard.num : 0;
 
-  if (!hasAnyValidPlacementForAnyCard(nextBoard)) {
+  if (!hasAnyOpenAdjacentSpot(nextBoard)) {
+    const players = getAllPlayers();
+    const viewerIdx = players.indexOf(viewer);
     boardCells = {};
     boardPanX = 0;
     boardPanY = 0;
@@ -216,10 +214,11 @@ function confirmPendingPlacement() {
     lastPlacedCell = null;
     hasDrawnThisTurn = false;
     pendingPenaltyCount = outgoingPenalty;
+    currentTurnIndex = viewerIdx >= 0 ? viewerIdx : currentTurnIndex;
     resetPhase = "selecting_card";
     resetTargetPlayer = viewer;
     selectedResetCardUid = null;
-    boardResetNotice = `${viewer} さんが閉じ切りました。新しく開始する1枚を手札から選択してください。`;
+    boardResetNotice = `${viewer} さんが閉じ切りました。手札から1枚選択してください。`;
     persistGuarded();
     requestRender();
     return;
@@ -258,7 +257,7 @@ function performPassForPlayer(viewer) {
       boardCells = { [cellKey(0, 0)]: { gx: 0, gy: 0, card: { ...starterCard, rotation: 0 } } };
       lastPlacedCell = { gx: 0, gy: 0 };
       sharedDeck = nextDeck;
-      boardResetNotice = "一周パスしたため場を流し、山札から1枚場に出しました。";
+      boardResetNotice = "全員がパスしたため場を流し、山札から1枚場に出しました。";
       if (nextDeck.length === 0) {
         finalizeOnDeckEmpty("最後の山札を場に出したため、手札が少ない順に順位を決定しました。");
         persistGuarded();
