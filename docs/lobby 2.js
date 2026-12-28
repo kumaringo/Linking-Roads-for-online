@@ -141,7 +141,7 @@ function ensureWarningBanner() {
       <div style="font-size: 16px; line-height: 1.7; margin-bottom: 20px;">
         操作・マウス移動が一定時間ありません。<br>
         残り <span id="session-warn-countdown" style="font-size: 28px; font-weight: 800; color: #fbbf24;">30</span> 秒でこのタブは操作権を失います。<br>
-        <span style="font-size: 15px; color: #f8fafc;">続けるには下の「続ける」ボタンをクリックしてください。</span>
+        <span style="font-size: 15px; color: #f8fafc;">マウスを動かすか「続ける」ボタンをクリックすると解除されます。</span>
       </div>
       <button id="session-warn-continue-btn" type="button" style="padding: 12px 28px; font-size: 16px; font-weight: 700; border-radius: 10px; background: #f59e0b; color: #0f172a; border: none; cursor: pointer;">続ける</button>
     </div>
@@ -839,15 +839,17 @@ document.addEventListener("visibilitychange", () => {
 });
 
 ["pointerdown", "keydown"].forEach((evt) => {
-  window.addEventListener(evt, resetOnActivity, { passive: true });
+  window.addEventListener(evt, resetOnActivity, { passive: true, capture: true });
 });
 
-window.addEventListener("mousemove", () => {
-  const now = Date.now();
-  if (now - lastMoveResetAt < 1000) return;
-  lastMoveResetAt = now;
-  resetOnActivity();
-}, { passive: true });
+["mousemove", "pointermove"].forEach((evt) => {
+  window.addEventListener(evt, () => {
+    const now = Date.now();
+    if (now - lastMoveResetAt < 250) return;
+    lastMoveResetAt = now;
+    resetOnActivity();
+  }, { passive: true, capture: true });
+});
 
 setScreen("auth");
 
