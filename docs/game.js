@@ -158,13 +158,30 @@ function finishIfSoloRemaining(viewer, nextOrder) {
   }
 }
 
-function hasAnyOpenAdjacentSpot(cells) {
+function hasAnyValidSpotForHands(cells, handsMap) {
   const entries = Object.values(cells || {});
   if (entries.length === 0) return true;
+  const candidateCoords = new Map();
   const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
   for (const entry of entries) {
     for (const [dx, dy] of dirs) {
-      if (!cells[cellKey(entry.gx + dx, entry.gy + dy)]) return true;
+      const gx = entry.gx + dx;
+      const gy = entry.gy + dy;
+      const k = cellKey(gx, gy);
+      if (!cells[k] && !candidateCoords.has(k)) {
+        candidateCoords.set(k, { gx, gy });
+      }
+    }
+  }
+  if (candidateCoords.size === 0) return false;
+  const allHands = Object.values(handsMap || {}).flat();
+  if (allHands.length === 0) return true;
+  for (const card of allHands) {
+    for (let rot = 0; rot < 4; rot++) {
+      for (const { gx, gy } of candidateCoords.values()) {
+        const res = evaluateConnectionAt(cells, gx, gy, card, rot, 0, allHands.length);
+        if (res?.isValid) return true;
+      }
     }
   }
   return false;
@@ -182,8 +199,9 @@ function confirmPendingPlacement() {
     ...boardCells,
     [key]: { gx: pendingPlacement.gx, gy: pendingPlacement.gy, card: { ...placedCard, rotation: pendingPlacement.rotation } }
   };
+  const nextHands = { ...handsByPlayer, [viewer]: hand };
   boardCells = nextBoard;
-  handsByPlayer = { ...handsByPlayer, [viewer]: hand };
+  handsByPlayer = nextHands;
   lastPlacedCell = { gx: pendingPlacement.gx, gy: pendingPlacement.gy };
   lastConnectorName = viewer;
   consecutivePassCount = 0;
@@ -204,7 +222,7 @@ function confirmPendingPlacement() {
 
   const outgoingPenalty = placedCard.num > 0 ? pendingPenaltyCount + placedCard.num : 0;
 
-  if (!hasAnyOpenAdjacentSpot(nextBoard)) {
+  if (!hasAnyValidSpotForHands(nextBoard, nextHands)) {
     const players = getAllPlayers();
     const viewerIdx = players.indexOf(viewer);
     boardCells = {};
@@ -218,7 +236,7 @@ function confirmPendingPlacement() {
     resetPhase = "selecting_card";
     resetTargetPlayer = viewer;
     selectedResetCardUid = null;
-    boardResetNotice = `${viewer} さんが閉じ切りました。手札から1枚選択してください。`;
+    boardResetNotice = `${viewer} さんが閉じ切りました。新しく開始する1枚を手札から選択してください。`;
     persistGuarded();
     requestRender();
     return;
