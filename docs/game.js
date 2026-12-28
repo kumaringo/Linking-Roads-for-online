@@ -124,9 +124,9 @@ function findNextAliveIndex(fromIndex) {
   return nextIdx;
 }
 
-function advanceTurn(nextPenalty = 0) {
+function advanceTurn(nextPenalty = 0, fromIndex = currentTurnIndex) {
   if (hasControlLock()) return;
-  currentTurnIndex = findNextAliveIndex(currentTurnIndex);
+  currentTurnIndex = findNextAliveIndex(fromIndex);
   hasDrawnThisTurn = false; pendingPenaltyCount = Math.max(0, Number(nextPenalty) || 0);
   pendingPlacement = null; selectedHandCard = null; dragState = null;
   persistGuarded();
@@ -365,18 +365,21 @@ const viewCallbacks = {
     handsByPlayer = { ...handsByPlayer, [viewer]: hand.filter((c) => c.uid !== chosen.uid) };
     boardCells = { [cellKey(0, 0)]: { gx: 0, gy: 0, card: { ...chosen, rotation: 0 } } };
     lastPlacedCell = { gx: 0, gy: 0 }; consecutivePassCount = 0; firstPassPlayerName = null; resetPhase = "none"; resetTargetPlayer = null; selectedResetCardUid = null; selectedHandCard = null; pendingPlacement = null; boardResetNotice = "";
+    const players = getAllPlayers();
+    const viewerIdx = players.indexOf(viewer);
+    const baseIdx = viewerIdx >= 0 ? viewerIdx : currentTurnIndex;
     if (handsByPlayer[viewer].length === 0) {
       const nextOrder = finishedOrder.includes(viewer) ? [...finishedOrder] : [...finishedOrder, viewer];
       finishedOrder = nextOrder;
       finishIfSoloRemaining(viewer, nextOrder);
       persistGuarded();
       requestRender();
-      if (!isGameFinished) advanceTurn(0);
+      if (!isGameFinished) advanceTurn(0, baseIdx);
       return;
     }
     const outgoingPenalty = chosen.num > 0 ? pendingPenaltyCount + chosen.num : 0;
     pendingPenaltyCount = 0;
-    advanceTurn(outgoingPenalty);
+    advanceTurn(outgoingPenalty, baseIdx);
   },
   onClearResetCard: () => { if (hasControlLock()) return; selectedResetCardUid = null; persistGuarded(); requestRender(); }
 };
