@@ -8,8 +8,10 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 
 export const CONTROLLER_IDLE_MS = 0;
+export const SESSION_EXPIRE_MS = 300000; // 5分：放置タブの失効ライン
 
 const TAB_ID_KEY = "lr_active_tab_id_v1";
+const PROTECTED_STATES = new Set(["creating", "joining", "waiting", "playing"]);
 
 export function createSessionId() {
   try {
@@ -30,6 +32,19 @@ export const createTabId = createSessionId;
 
 export function isControllerStale() {
   return false;
+}
+
+function isRemoteBlocked(curr, mySessionId, expireMs = SESSION_EXPIRE_MS) {
+  if (!curr || !curr.activeSessionId) return false;
+  if (curr.activeSessionId === mySessionId) return false;
+  const st = String(curr.state || "").toLowerCase();
+  const isProtected = PROTECTED_STATES.has(st) || Boolean(curr.roomId);
+  if (!isProtected) return false;
+  const lastSeen = Number(curr.heartbeatAt || curr.updatedAt || 0);
+  if (!lastSeen) return true;
+  // 5分以上の放置が見込まれた場合はゲーム中のフラグが立っていても新ログインを許可
+  if (Date.now() - lastSeen >= expireMs) return false;
+  return true;
 }
 
 export function createSessionManager({
@@ -159,7 +174,12 @@ export function createSessionManager({
     if (currentUid !== uid) bindUser(uid);
 
     const now = Date.now();
+    let blocked = false;
     const tx = await runTransaction(sessionRef(uid), (curr) => {
+      if (isRemoteBlocked(curr, sessionId, SESSION_EXPIRE_MS)) {
+        blocked = true;
+        return; // abort: 古いアクティブタブのセッションを上書きしない
+      }
       const prevState = curr?.state || "lobby";
       const prevRoomId = curr?.roomId || null;
       return {
@@ -167,12 +187,17 @@ export function createSessionManager({
         activeSessionId: sessionId,
         state: requestedState || prevState,
         roomId: requestedRoomId !== undefined ? requestedRoomId : prevRoomId,
+        heartbeatAt: now,
         updatedAt: now,
         serverUpdatedAt: serverTimestamp()
       };
     });
 
     const val = tx.snapshot?.val() || null;
+    if (blocked) {
+      engageLock("blocked_by_active_session");
+      return { ok: false, reason: "BLOCKED_BY_ACTIVE_SESSION", session: val };
+    }
     const ok = Boolean(tx.committed && val?.activeSessionId === sessionId);
     if (ok) {
       latestSession = val;
@@ -189,10 +214,12 @@ export function createSessionManager({
   async function setState(state, roomId = null) {
     if (!db || !currentUid || locked || latestSession?.activeSessionId !== sessionId) return false;
     try {
+      const now = Date.now();
       await update(sessionRef(currentUid), {
         state,
         roomId: roomId ?? null,
-        updatedAt: Date.now(),
+        heartbeatAt: now,
+        updatedAt: now,
         serverUpdatedAt: serverTimestamp()
       });
       return true;

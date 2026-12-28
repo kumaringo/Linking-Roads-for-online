@@ -49,12 +49,8 @@ const getViewerHand = () => handsByPlayer[getViewerName()] || [];
 const isFinishedViewer = () => finishedOrder.includes(getViewerName());
 
 const hasControlLock = () => {
-  const mySessionId = sessionState?.sessionId || sessionState?.tabId;
   const mgrSnap = sessionState?.sessionManager?.getSnapshot?.();
-  if (mgrSnap?.locked) return true;
-  const ownerId = controllerInfo?.sessionId || controllerInfo?.tabId;
-  if (!mySessionId || !ownerId) return false;
-  return ownerId !== mySessionId;
+  return Boolean(mgrSnap?.locked);
 };
 
 const isMyTurn = () => {
