@@ -539,14 +539,16 @@ function syncPassBadgesInDom() {
       const matchedPlayer = activeNames.find((name) => titleText.includes(name));
       let badgeEl = cardEl.querySelector(".pass-status-badge");
       if (matchedPlayer) {
+        cardEl.style.paddingRight = "54px";
         if (!badgeEl) {
           badgeEl = document.createElement("div");
           badgeEl.className = "pass-status-badge";
           badgeEl.textContent = "パス";
           cardEl.appendChild(badgeEl);
         }
-      } else if (badgeEl) {
-        badgeEl.remove();
+      } else {
+        cardEl.style.paddingRight = "";
+        if (badgeEl) badgeEl.remove();
       }
     });
   }

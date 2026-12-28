@@ -653,8 +653,10 @@ button:disabled {
 }
 
 /* --- パス通知バッジ --- */
+.other-player-card {
+  position: relative;
+}
 .pass-status-badge {
-  margin-top: 4px;
   padding: 2px 8px;
   border-radius: 6px;
   background: #dc2626;
@@ -663,4 +665,12 @@ button:disabled {
   font-weight: 800;
   text-align: center;
   letter-spacing: 0.05em;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+.other-player-card .pass-status-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  margin-top: 0;
 }
