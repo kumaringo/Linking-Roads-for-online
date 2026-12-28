@@ -158,6 +158,22 @@ function finishIfSoloRemaining(viewer, nextOrder) {
   }
 }
 
+function hasAnyValidPlacementForAnyCard(cells) {
+  const cellEntries = Object.values(cells || {});
+  if (cellEntries.length === 0) return true;
+  const candidateKeys = new Set();
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  for (const entry of cellEntries) {
+    for (const [dx, dy] of dirs) {
+      const nx = entry.gx + dx;
+      const ny = entry.gy + dy;
+      const k = cellKey(nx, ny);
+      if (!cells[k]) candidateKeys.add(k);
+    }
+  }
+  return candidateKeys.size > 0;
+}
+
 function confirmPendingPlacement() {
   if (hasControlLock() || !pendingPlacement || !pendingPlacement.isValidConnection) return;
   const viewer = getViewerName();
@@ -166,10 +182,11 @@ function confirmPendingPlacement() {
   if (idx === -1) return;
   const [placedCard] = hand.splice(idx, 1);
   const key = cellKey(pendingPlacement.gx, pendingPlacement.gy);
-  boardCells = {
+  const nextBoard = {
     ...boardCells,
     [key]: { gx: pendingPlacement.gx, gy: pendingPlacement.gy, card: { ...placedCard, rotation: pendingPlacement.rotation } }
   };
+  boardCells = nextBoard;
   handsByPlayer = { ...handsByPlayer, [viewer]: hand };
   lastPlacedCell = { gx: pendingPlacement.gx, gy: pendingPlacement.gy };
   lastConnectorName = viewer;
@@ -178,6 +195,7 @@ function confirmPendingPlacement() {
   pendingPlacement = null;
   selectedHandCard = null;
   dragState = null;
+
   if (hand.length === 0) {
     const nextOrder = finishedOrder.includes(viewer) ? [...finishedOrder] : [...finishedOrder, viewer];
     finishedOrder = nextOrder;
@@ -187,7 +205,26 @@ function confirmPendingPlacement() {
     if (!isGameFinished) advanceTurn(0);
     return;
   }
+
   const outgoingPenalty = placedCard.num > 0 ? pendingPenaltyCount + placedCard.num : 0;
+
+  if (!hasAnyValidPlacementForAnyCard(nextBoard)) {
+    boardCells = {};
+    boardPanX = 0;
+    boardPanY = 0;
+    boardScale = 1;
+    lastPlacedCell = null;
+    hasDrawnThisTurn = false;
+    pendingPenaltyCount = outgoingPenalty;
+    resetPhase = "selecting_card";
+    resetTargetPlayer = viewer;
+    selectedResetCardUid = null;
+    boardResetNotice = `${viewer} さんが閉じ切りました。新しく開始する1枚を手札から選択してください。`;
+    persistGuarded();
+    requestRender();
+    return;
+  }
+
   pendingPenaltyCount = 0;
   advanceTurn(outgoingPenalty);
 }
@@ -198,25 +235,43 @@ function performPassForPlayer(viewer) {
   consecutivePassCount += 1;
   const aliveCount = getAllPlayers().filter((n) => !finishedOrder.includes(n)).length;
   if (aliveCount > 0 && consecutivePassCount >= aliveCount) {
-    boardResetNotice = `${firstPassPlayerName} さんのリセット選択待ちへ移行します。`;
-    resetPhase = "selecting_card";
-    resetTargetPlayer = firstPassPlayerName;
-    selectedResetCardUid = null;
     consecutivePassCount = 0;
     firstPassPlayerName = null;
     clearResetTimer();
-    resetTimerId = setTimeout(() => {
-      resetTimerId = null;
-      if (!sessionState || isGameFinished || hasControlLock()) return;
-      boardCells = {}; boardPanX = 0; boardPanY = 0; boardScale = 1; lastPlacedCell = null; hasDrawnThisTurn = false; pendingPenaltyCount = 0;
-      pendingPlacement = null; selectedHandCard = null; dragState = null;
-      resetPhase = "selecting_card"; selectedResetCardUid = null;
-      boardResetNotice = `${resetTargetPlayer} の番: 手札から1枚選択して「決定」を押してください`;
+    boardCells = {};
+    boardPanX = 0;
+    boardPanY = 0;
+    boardScale = 1;
+    lastPlacedCell = null;
+    hasDrawnThisTurn = false;
+    pendingPenaltyCount = 0;
+    pendingPlacement = null;
+    selectedHandCard = null;
+    dragState = null;
+    resetPhase = "none";
+    resetTargetPlayer = null;
+    selectedResetCardUid = null;
+
+    const nextDeck = [...sharedDeck];
+    if (nextDeck.length > 0) {
+      const starterCard = nextDeck.shift();
+      boardCells = { [cellKey(0, 0)]: { gx: 0, gy: 0, card: { ...starterCard, rotation: 0 } } };
+      lastPlacedCell = { gx: 0, gy: 0 };
+      sharedDeck = nextDeck;
+      boardResetNotice = "一周パスしたため場を流し、山札から1枚場に出しました。";
+      if (nextDeck.length === 0) {
+        finalizeOnDeckEmpty("最後の山札を場に出したため、手札が少ない順に順位を決定しました。");
+        persistGuarded();
+        requestRender();
+        return;
+      }
+    } else {
+      finalizeOnDeckEmpty("山札がなくなったため、手札が少ない順に順位を決定しました。");
       persistGuarded();
       requestRender();
-    }, 2000);
-    persistGuarded();
-    requestRender();
+      return;
+    }
+    advanceTurn(0);
     return;
   }
   advanceTurn(pendingPenaltyCount);
@@ -370,7 +425,7 @@ const viewCallbacks = {
     const players = getAllPlayers();
     const viewerIdx = players.indexOf(viewer);
     const baseIdx = viewerIdx >= 0 ? viewerIdx : currentTurnIndex;
-    const nextPenalty = chosen.num > 0 ? Number(chosen.num) : 0;
+    const nextPenalty = chosen.num > 0 ? pendingPenaltyCount + Number(chosen.num) : pendingPenaltyCount;
     if (handsByPlayer[viewer].length === 0) {
       const nextOrder = finishedOrder.includes(viewer) ? [...finishedOrder] : [...finishedOrder, viewer];
       finishedOrder = nextOrder;
