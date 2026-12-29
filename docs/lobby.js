@@ -701,49 +701,60 @@ els.confirmJoinBtn?.addEventListener("click", async () => {
   const playerName = getAccountPlayerName();
   let joinErrMsg = "";
 
-  const tx = await runTransaction(roomRef(code), (raw) => {
-    if (!raw || typeof raw !== "object") {
-      joinErrMsg = "ルームが見つかりません。";
+  try {
+    const preSnap = await get(roomRef(code));
+    if (!preSnap.exists()) {
+      if (els.joinError) els.joinError.textContent = "ルームが見つかりません。";
       return;
     }
-    if (raw.started) {
-      joinErrMsg = "このルームはすでに開始しています。";
-      return;
-    }
-    const maxPlayers = Number(raw.maxPlayers) || 0;
-    const players = normalizePlayersList(raw.players);
-    if (players.some((p) => p.uid === currentUser.uid)) {
-      return raw;
-    }
-    if (maxPlayers > 0 && players.length >= maxPlayers) {
-      joinErrMsg = "このルームは満員です。";
-      return;
-    }
-    return {
-      ...raw,
-      players: [...players, { uid: currentUser.uid, name: playerName, ready: false }],
-      started: false
-    };
-  });
 
-  if (!tx.committed || joinErrMsg) {
-    if (els.joinError) els.joinError.textContent = joinErrMsg || "入室に失敗しました。";
-    return;
+    const tx = await runTransaction(roomRef(code), (raw) => {
+      if (!raw || typeof raw !== "object") {
+        joinErrMsg = "ルームが見つかりません。";
+        return;
+      }
+      if (raw.started) {
+        joinErrMsg = "このルームはすでに開始しています。";
+        return;
+      }
+      const maxPlayers = Number(raw.maxPlayers) || 0;
+      const players = normalizePlayersList(raw.players);
+      if (players.some((p) => p.uid === currentUser.uid)) {
+        return raw;
+      }
+      if (maxPlayers > 0 && players.length >= maxPlayers) {
+        joinErrMsg = "このルームは満員です。";
+        return;
+      }
+      return {
+        ...raw,
+        players: [...players, { uid: currentUser.uid, name: playerName, ready: false }],
+        started: false
+      };
+    });
+
+    if (!tx.committed || joinErrMsg) {
+      if (els.joinError) els.joinError.textContent = joinErrMsg || "入室に失敗しました。";
+      return;
+    }
+
+    const targetRoom = normalizeRoom(tx.snapshot.val(), code);
+    if (!targetRoom) {
+      if (els.joinError) els.joinError.textContent = "ルーム情報の取得に失敗しました。";
+      return;
+    }
+
+    await sessionManager.setState("waiting", code);
+    await claimRoomController(db, code, currentUser.uid, currentSessionId);
+    activePlayerName = playerName;
+    currentRoomCode = code;
+    attachRoomListener(code);
+    renderWaitingRoom(targetRoom);
+    showLobbyStep("waiting");
+  } catch (err) {
+    const detail = err?.code ? `${err.code}: ${err.message || ""}` : (err?.message || String(err));
+    if (els.joinError) els.joinError.textContent = `入室エラー: ${detail}`;
   }
-
-  const targetRoom = normalizeRoom(tx.snapshot.val(), code);
-  if (!targetRoom) {
-    if (els.joinError) els.joinError.textContent = "ルーム情報の取得に失敗しました。";
-    return;
-  }
-
-  await sessionManager.setState("waiting", code);
-  await claimRoomController(db, code, currentUser.uid, currentSessionId);
-  activePlayerName = playerName;
-  currentRoomCode = code;
-  attachRoomListener(code);
-  renderWaitingRoom(targetRoom);
-  showLobbyStep("waiting");
 });
 
 els.nextToWaitingBtn?.addEventListener("click", async () => {
