@@ -700,6 +700,7 @@ els.confirmJoinBtn?.addEventListener("click", async () => {
   }
   const playerName = getAccountPlayerName();
   let joinErrMsg = "";
+  let fallbackRoom = null;
 
   try {
     const preSnap = await get(roomRef(code));
@@ -707,27 +708,30 @@ els.confirmJoinBtn?.addEventListener("click", async () => {
       if (els.joinError) els.joinError.textContent = "ルームが見つかりません。";
       return;
     }
+    fallbackRoom = preSnap.val();
 
     const tx = await runTransaction(roomRef(code), (raw) => {
-      if (!raw || typeof raw !== "object") {
+      const base = raw && typeof raw === "object" ? raw : fallbackRoom;
+      if (!base || typeof base !== "object") {
         joinErrMsg = "ルームが見つかりません。";
         return;
       }
-      if (raw.started) {
+      if (base.started) {
         joinErrMsg = "このルームはすでに開始しています。";
         return;
       }
-      const maxPlayers = Number(raw.maxPlayers) || 0;
-      const players = normalizePlayersList(raw.players);
+      const maxPlayers = Number(base.maxPlayers) || 0;
+      const players = normalizePlayersList(base.players);
       if (players.some((p) => p.uid === currentUser.uid)) {
-        return raw;
+        return { ...base, code: base.code || code, players };
       }
       if (maxPlayers > 0 && players.length >= maxPlayers) {
         joinErrMsg = "このルームは満員です。";
         return;
       }
       return {
-        ...raw,
+        ...base,
+        code: base.code || code,
         players: [...players, { uid: currentUser.uid, name: playerName, ready: false }],
         started: false
       };
@@ -738,14 +742,16 @@ els.confirmJoinBtn?.addEventListener("click", async () => {
       return;
     }
 
-    const targetRoom = normalizeRoom(tx.snapshot.val(), code);
+    const afterSnap = await get(roomRef(code));
+    const roomVal = tx.snapshot?.val() || (afterSnap.exists() ? afterSnap.val() : null);
+    const targetRoom = normalizeRoom(roomVal, code);
     if (!targetRoom) {
       if (els.joinError) els.joinError.textContent = "ルーム情報の取得に失敗しました。";
       return;
     }
 
     await sessionManager.setState("waiting", code);
-    await claimRoomController(db, code, currentUser.uid, currentSessionId);
+    await claimRoomController(db, code, currentUser.uid, currentSessionId).catch(() => {});
     activePlayerName = playerName;
     currentRoomCode = code;
     attachRoomListener(code);
