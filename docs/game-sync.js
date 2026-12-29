@@ -67,6 +67,8 @@ export function createGameSyncController(ctx) {
         resetPhase: state.resetPhase,
         resetTargetPlayer: state.resetTargetPlayer || "",
         selectedResetCardUid: state.selectedResetCardUid || "",
+        lastPassedPlayerName: state.lastPassedPlayerName || "",
+        lastPassAt: Number(state.lastPassAt) || 0,
         disconnectedPlayers: {}
       }
     };

@@ -27,6 +27,7 @@ let consecutivePassCount = 0, firstPassPlayerName = null, finishedOrder = [], ra
 let isGameFinished = false, finishReason = "", resetPhase = "none", resetTargetPlayer = null;
 let selectedResetCardUid = null, disconnectedPlayers = {}, selectedHandCard = null;
 let passBadges = {};
+let passBadgesUntil = {};
   document.getElementById('self-pass-status-badge')?.remove();
 let lastPassedPlayerName = null, lastPassAt = 0;
 let boardPanX = 0, boardPanY = 0, boardScale = 1, dragState = null, pendingPlacement = null;
@@ -213,10 +214,12 @@ function hasAnyValidSpotForHands(cells, handsMap) {
   if (candidateCoords.size === 0) return false;
   const allHands = Object.values(handsMap || {}).flat();
   if (allHands.length === 0) return true;
+  const effectivePenalty = Number(pendingPenaltyCount) || 0;
   for (const card of allHands) {
+    if (effectivePenalty > 0 && !(card && card.num > 0)) continue;
     for (let rot = 0; rot < 4; rot++) {
       for (const { gx, gy } of candidateCoords.values()) {
-        const res = evaluateConnectionAt(cells, gx, gy, card, rot, 0, allHands.length);
+        const res = evaluateConnectionAt(cells, gx, gy, card, rot, effectivePenalty, allHands.length);
         if (res?.isValid) return true;
       }
     }
