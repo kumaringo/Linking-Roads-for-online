@@ -297,6 +297,11 @@ function performPassForPlayer(viewer) {
   if (aliveCount > 0 && consecutivePassCount >= aliveCount) {
     consecutivePassCount = 0;
     firstPassPlayerName = null;
+    hasDrawnThisTurn = false;
+    pendingPlacement = null;
+    selectedHandCard = null;
+    dragState = null;
+    resetPhase = "waiting_2s";
     clearResetTimer();
     boardResetNotice = "全員がパスしたため、2秒後に場を流して山札から1枚出します。";
     scheduleNoticeClear();
