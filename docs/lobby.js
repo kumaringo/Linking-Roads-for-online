@@ -1,4 +1,4 @@
-import { ref, set, get, update, remove, onValue } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
+import { ref, set, get, update, remove, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 import {
   db,
   getGoogleDefaultName,
@@ -11,15 +11,21 @@ import {
   areAllPlayersReady,
   generateFourDigitCode,
   isRoomHost,
+  normalizePlayersList,
   normalizeRoom,
   releaseRoomControllerIfOwner,
   roomRef,
   tryStartRoomGame
 } from "./lobby-room.js";
 import {
+  SESSION_EXPIRE_MS,
+  SESSION_HEARTBEAT_MS,
+  SESSION_WARN_MS,
   claimRoomController,
   createSessionId,
-  createSessionManager
+  createSessionManager,
+  getSessionLockMessage,
+  isRemoteSessionProtected
 } from "./session-lock.js";
 
 const currentSessionId = createSessionId();
@@ -79,14 +85,6 @@ let loginInProgress = false;
 let sessionLocked = false;
 let sessionLockReason = "";
 
-const PROTECTED_LOCK_STATES = new Set(["creating", "joining", "waiting", "playing"]);
-
-const SESSION_HEARTBEAT_MS = 5000;
-const SESSION_STALE_MS = 15000;
-const SESSION_EXPIRE_MS = 300000; // 5分：放置タブの完全失効ライン
-const SESSION_WARN_MS = 270000;   // 4分30秒：残り30秒カウントダウン通知開始
-const ALLOW_STALE_GAME_LOGIN = true;
-
 let sessionHeartbeatId = null;
 let lastActiveAt = Date.now();
 let lastMoveResetAt = 0;
@@ -99,33 +97,6 @@ function formatDateJa(ts) {
   if (!num || Number.isNaN(num)) return "-";
   const d = new Date(num);
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
-}
-
-function isSessionExpired(remote) {
-  if (!remote || !remote.activeSessionId) return true;
-  const st = String(remote.state || "").toLowerCase();
-  const isProtected = PROTECTED_LOCK_STATES.has(st) || Boolean(remote.roomId);
-  if (!isProtected) return false;
-  if (st === "playing" && !ALLOW_STALE_GAME_LOGIN) return false;
-  const lastSeen = Number(remote.heartbeatAt || remote.updatedAt || 0);
-  if (!lastSeen) return false;
-  return (Date.now() - lastSeen) > SESSION_EXPIRE_MS;
-}
-
-function isRemoteSessionProtected(remote, mySessionId) {
-  if (!remote || !remote.activeSessionId) return false;
-  if (remote.activeSessionId === mySessionId) return false;
-  if (isSessionExpired(remote)) return false;
-  const st = String(remote.state || "").toLowerCase();
-  if (PROTECTED_LOCK_STATES.has(st)) return true;
-  if (remote.roomId) return true;
-  return false;
-}
-
-function formatWaitDuration(ms) {
-  const sec = Math.ceil(ms / 1000);
-  if (sec >= 60 && sec % 60 === 0) return `${sec / 60}分`;
-  return `${sec}秒`;
 }
 
 function ensureWarningBanner() {
@@ -216,7 +187,7 @@ function resetInactivityTimers() {
 
 function resetOnActivity() {
   if (!currentUser || sessionLocked) return;
-  if ((Date.now() - lastActiveAt) > SESSION_EXPIRE_MS) {
+  if (Date.now() - lastActiveAt >= SESSION_EXPIRE_MS) {
     engageExpiredTabLock();
     return;
   }
@@ -227,7 +198,7 @@ function startSessionHeartbeat() {
   stopSessionHeartbeat();
   sessionHeartbeatId = setInterval(async () => {
     if (!currentUser || sessionLocked || !sessionManager.canWrite()) return;
-    if ((Date.now() - lastActiveAt) > SESSION_EXPIRE_MS) {
+    if (Date.now() - lastActiveAt >= SESSION_EXPIRE_MS) {
       engageExpiredTabLock();
       return;
     }
@@ -299,63 +270,35 @@ function renderLockOverlayContent() {
   const overlay = ensureLockOverlay();
   const titleEl = overlay.querySelector("#session-lock-title");
   const descEl = overlay.querySelector("#session-lock-desc");
-  const waitText = formatWaitDuration(SESSION_EXPIRE_MS);
-
-  if (lockMode === "in-game-wait") {
-    if (titleEl) titleEl.textContent = "別タブでゲーム中です";
-    if (descEl) {
-      descEl.textContent =
-        sessionLockReason ||
-        `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから下の「再読み込み」ボタンをクリックしてください。`;
-    }
-  } else if (lockMode === "expired-tab") {
-    if (titleEl) titleEl.textContent = "このタブは操作権を失いました";
-    if (descEl) {
-      descEl.textContent =
-        sessionLockReason ||
-        `一定時間（${waitText}）応答がなかったためセッションが無効化されました。復帰するには下の「再読み込み」ボタンをクリックしてください。`;
-    }
-  } else {
-    if (titleEl) titleEl.textContent = "セッションがロックされています";
-    if (descEl) {
-      descEl.textContent =
-        sessionLockReason || "別の端末・タブでログインされたため、この端末の操作はすべて停止しています。";
-    }
-  }
+  const msgInfo = getSessionLockMessage(lockMode);
+  if (titleEl) titleEl.textContent = msgInfo.title;
+  if (descEl) descEl.textContent = sessionLockReason || msgInfo.desc;
 }
 
 function engageNewTabLock(reasonMsg) {
-  const waitText = formatWaitDuration(SESSION_EXPIRE_MS);
-  const msg =
-    reasonMsg ||
-    `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから下の「再読み込み」ボタンをクリックしてください。`;
   stopSessionHeartbeat();
   lockMode = "in-game-wait";
   sessionLocked = true;
-  sessionLockReason = msg;
+  sessionLockReason = reasonMsg || getSessionLockMessage("in-game-wait").desc;
   applySessionLockUi();
 }
 
 function engageExpiredTabLock(reasonMsg) {
-  const waitText = formatWaitDuration(SESSION_EXPIRE_MS);
-  const msg =
-    reasonMsg ||
-    `一定時間（${waitText}）応答がなかったため、このタブは操作権を失いました。復帰するには下の「再読み込み」ボタンをクリックしてください。`;
   stopSessionHeartbeat();
   lockMode = "expired-tab";
   sessionLocked = true;
-  sessionLockReason = msg;
+  sessionLockReason = reasonMsg || getSessionLockMessage("expired-tab").desc;
   applySessionLockUi();
 }
 
 const sessionManager = createSessionManager({
   db,
   sessionId: currentSessionId,
-  onLock: () => {
+  onLock: (reason) => {
     stopSessionHeartbeat();
-    lockMode = "default";
+    lockMode = reason === "blocked_by_active_session" ? "in-game-wait" : "default";
     sessionLocked = true;
-    sessionLockReason = "別の端末・タブでログインされたため、この端末の操作はすべて停止しています。";
+    sessionLockReason = getSessionLockMessage(lockMode).desc;
     applySessionLockUi();
   },
   onUnlock: () => {
@@ -654,9 +597,7 @@ async function loadAccountRecords(uid) {
     if (els.recordWins) {
       els.recordWins.textContent = `1位回数: ${wins}回`;
     }
-  } catch (_) {
-    // 読み込み失敗時は既存表示を維持
-  }
+  } catch (_) {}
 }
 
 els.openAccountRecordBtn?.addEventListener("click", async () => {
@@ -723,6 +664,7 @@ els.createRoomBtn?.addEventListener("click", async () => {
 els.joinRoomBtn?.addEventListener("click", async () => {
   if (sessionLocked || !currentUser || !sessionManager.canWrite()) return;
   resetInactivityTimers();
+  if (els.joinError) els.joinError.textContent = "";
   await sessionManager.setState("joining", null);
   showLobbyStep("join");
 });
@@ -730,6 +672,7 @@ els.joinRoomBtn?.addEventListener("click", async () => {
 els.backFromJoinBtn?.addEventListener("click", async () => {
   if (sessionLocked) return;
   resetInactivityTimers();
+  if (els.joinError) els.joinError.textContent = "";
   if (sessionManager.canWrite()) await sessionManager.setState("lobby", null);
   showLobbyStep("login");
 });
@@ -749,24 +692,57 @@ els.exitWaitingBtn?.addEventListener("click", async () => {
 els.confirmJoinBtn?.addEventListener("click", async () => {
   if (sessionLocked || !currentUser || !sessionManager.canWrite()) return;
   resetInactivityTimers();
+  if (els.joinError) els.joinError.textContent = "";
   const code = els.joinCodeInput?.value.trim() || "";
-  if (!/^\d{4}$/.test(code)) return;
-  const playerName = getAccountPlayerName();
-  const snap = await get(roomRef(code));
-  const targetRoom = snap.exists() ? normalizeRoom(snap.val(), code) : null;
-  if (!targetRoom || targetRoom.started) return;
-
-  let nextPlayers = targetRoom.players;
-  if (!targetRoom.players.some((p) => p.uid === currentUser.uid)) {
-    nextPlayers = [...targetRoom.players, { uid: currentUser.uid, name: playerName, ready: false }];
-    await update(roomRef(code), { players: nextPlayers, started: false });
+  if (!/^\d{4}$/.test(code)) {
+    if (els.joinError) els.joinError.textContent = "4桁の数字を入力してください。";
+    return;
   }
+  const playerName = getAccountPlayerName();
+  let joinErrMsg = "";
+
+  const tx = await runTransaction(roomRef(code), (raw) => {
+    if (!raw || typeof raw !== "object") {
+      joinErrMsg = "ルームが見つかりません。";
+      return;
+    }
+    if (raw.started) {
+      joinErrMsg = "このルームはすでに開始しています。";
+      return;
+    }
+    const maxPlayers = Number(raw.maxPlayers) || 0;
+    const players = normalizePlayersList(raw.players);
+    if (players.some((p) => p.uid === currentUser.uid)) {
+      return raw;
+    }
+    if (maxPlayers > 0 && players.length >= maxPlayers) {
+      joinErrMsg = "このルームは満員です。";
+      return;
+    }
+    return {
+      ...raw,
+      players: [...players, { uid: currentUser.uid, name: playerName, ready: false }],
+      started: false
+    };
+  });
+
+  if (!tx.committed || joinErrMsg) {
+    if (els.joinError) els.joinError.textContent = joinErrMsg || "入室に失敗しました。";
+    return;
+  }
+
+  const targetRoom = normalizeRoom(tx.snapshot.val(), code);
+  if (!targetRoom) {
+    if (els.joinError) els.joinError.textContent = "ルーム情報の取得に失敗しました。";
+    return;
+  }
+
   await sessionManager.setState("waiting", code);
   await claimRoomController(db, code, currentUser.uid, currentSessionId);
   activePlayerName = playerName;
   currentRoomCode = code;
   attachRoomListener(code);
-  renderWaitingRoom({ ...targetRoom, players: nextPlayers });
+  renderWaitingRoom(targetRoom);
   showLobbyStep("waiting");
 });
 
@@ -854,7 +830,7 @@ subscribeAuthState(async (user) => {
 
 async function reclaimOnReturn() {
   if (!currentUser || loginInProgress) return;
-  if ((Date.now() - lastActiveAt) > SESSION_EXPIRE_MS) {
+  if (Date.now() - lastActiveAt >= SESSION_EXPIRE_MS) {
     engageExpiredTabLock();
     return;
   }
@@ -872,7 +848,7 @@ async function reclaimOnReturn() {
     requestedRoomId: targetRoomId
   });
   if (targetRoomId) {
-    await claimRoomController(db, targetRoomId, currentUser.uid, currentSessionId);
+    await claimRoomController(db, targetRoomId, user.uid, currentSessionId);
   }
 }
 

@@ -30,6 +30,7 @@ export function createGameSyncController(ctx) {
   let roomCode = "";
   let unsubscribeGameState = null;
   let unsubscribeController = null;
+  let latestRemoteUpdatedAt = 0;
 
   function persist(state) {
     if (!dbInstance || !roomCode) return;
@@ -46,33 +47,39 @@ export function createGameSyncController(ctx) {
     }
 
     const now = Date.now();
+    const nextUpdatedAt = Math.max(now, latestRemoteUpdatedAt + 1);
+    latestRemoteUpdatedAt = nextUpdatedAt;
+
+    const basePath = `rooms/${roomCode}/gameState`;
     const updates = {
-      [`rooms/${roomCode}/gameState`]: {
-        turnOrder: Array.isArray(state.turnOrder) && state.turnOrder.length > 0 ? state.turnOrder : players,
-        sharedDeck: state.sharedDeck.map(serializeCard),
-        handsByPlayer: serializedHands,
-        boardCells: serializedBoard,
-        currentTurnIndex: state.currentTurnIndex,
-        hasDrawnThisTurn: state.hasDrawnThisTurn,
-        pendingPenaltyCount: state.pendingPenaltyCount,
-        lastConnectorName: state.lastConnectorName || "",
-        lastPlacedCell: state.lastPlacedCell ? { gx: state.lastPlacedCell.gx, gy: state.lastPlacedCell.gy } : null,
-        boardResetNotice: state.boardResetNotice || "",
-        consecutivePassCount: state.consecutivePassCount,
-        firstPassPlayerName: state.firstPassPlayerName || "",
-        finishedOrder: state.finishedOrder,
-        rankings: state.rankings,
-        isGameFinished: state.isGameFinished,
-        finishReason: state.finishReason || "",
-        resetPhase: state.resetPhase,
-        resetTargetPlayer: state.resetTargetPlayer || "",
-        selectedResetCardUid: state.selectedResetCardUid || "",
-        lastPassedPlayerName: state.lastPassedPlayerName || "",
-        lastPassAt: Number(state.lastPassAt) || 0,
-        passBadges: state.passBadges && typeof state.passBadges === "object" ? state.passBadges : {},
-        disconnectedPlayers: {}
-      }
+      [`${basePath}/updatedAt`]: nextUpdatedAt,
+      [`${basePath}/turnOrder`]: Array.isArray(state.turnOrder) && state.turnOrder.length > 0 ? state.turnOrder : players,
+      [`${basePath}/sharedDeck`]: state.sharedDeck.map(serializeCard),
+      [`${basePath}/handsByPlayer`]: serializedHands,
+      [`${basePath}/boardCells`]: serializedBoard,
+      [`${basePath}/currentTurnIndex`]: state.currentTurnIndex,
+      [`${basePath}/hasDrawnThisTurn`]: state.hasDrawnThisTurn,
+      [`${basePath}/pendingPenaltyCount`]: state.pendingPenaltyCount,
+      [`${basePath}/lastConnectorName`]: state.lastConnectorName || "",
+      [`${basePath}/lastPlacedCell`]: state.lastPlacedCell ? { gx: state.lastPlacedCell.gx, gy: state.lastPlacedCell.gy } : null,
+      [`${basePath}/boardResetNotice`]: state.boardResetNotice || "",
+      [`${basePath}/consecutivePassCount`]: state.consecutivePassCount,
+      [`${basePath}/firstPassPlayerName`]: state.firstPassPlayerName || "",
+      [`${basePath}/finishedOrder`]: state.finishedOrder,
+      [`${basePath}/rankings`]: state.rankings,
+      [`${basePath}/isGameFinished`]: state.isGameFinished,
+      [`${basePath}/finishReason`]: state.finishReason || "",
+      [`${basePath}/resetPhase`]: state.resetPhase,
+      [`${basePath}/resetTargetPlayer`]: state.resetTargetPlayer || "",
+      [`${basePath}/selectedResetCardUid`]: state.selectedResetCardUid || "",
+      [`${basePath}/lastPassedPlayerName`]: state.lastPassedPlayerName || "",
+      [`${basePath}/lastPassAt`]: Number(state.lastPassAt) || 0,
+      [`${basePath}/passBadges`]: state.passBadges && typeof state.passBadges === "object" ? state.passBadges : {}
     };
+
+    if (state.disconnectedPlayers && typeof state.disconnectedPlayers === "object") {
+      updates[`${basePath}/disconnectedPlayers`] = state.disconnectedPlayers;
+    }
 
     const sid = ctx.sessionId || ctx.tabId;
     if (ctx.playerUid && sid) {
@@ -97,6 +104,7 @@ export function createGameSyncController(ctx) {
       unsubscribeController();
       unsubscribeController = null;
     }
+    latestRemoteUpdatedAt = 0;
   }
 
   async function connect(config, onInitialMissing) {
@@ -119,13 +127,21 @@ export function createGameSyncController(ctx) {
     const targetRef = ref(dbInstance, `rooms/${roomCode}/gameState`);
     const snap = await get(targetRef);
     if (snap.exists()) {
-      ctx.onSnapshot(snap.val());
+      const val = snap.val();
+      const ts = Number(val?.updatedAt) || 0;
+      if (ts > latestRemoteUpdatedAt) latestRemoteUpdatedAt = ts;
+      ctx.onSnapshot(val);
     } else if (typeof onInitialMissing === "function") {
       onInitialMissing();
     }
 
     unsubscribeGameState = onValue(targetRef, (s) => {
-      if (ctx.isSessionActive() && s.exists()) ctx.onSnapshot(s.val());
+      if (!ctx.isSessionActive() || !s.exists()) return;
+      const val = s.val();
+      const ts = Number(val?.updatedAt) || 0;
+      if (ts > 0 && ts < latestRemoteUpdatedAt) return;
+      if (ts > latestRemoteUpdatedAt) latestRemoteUpdatedAt = ts;
+      ctx.onSnapshot(val);
     });
   }
 

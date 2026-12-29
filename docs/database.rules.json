@@ -3,21 +3,39 @@
     "users": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid"
+        ".write": "auth != null && auth.uid === $uid",
+        "stats": {
+          "completedMatches": {
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          },
+          "wins": {
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          }
+        }
       }
     },
     "sessions": {
       "$uid": {
         ".read": "auth != null",
-        ".write": "auth != null && auth.uid === $uid"
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['activeSessionId', 'state', 'updatedAt'])"
       }
     },
     "rooms": {
       ".read": "auth != null",
       "$roomCode": {
         ".write": "auth != null",
+        ".validate": "newData.hasChildren(['code', 'maxPlayers', 'players']) && newData.child('code').isString() && newData.child('maxPlayers').isNumber() && newData.child('maxPlayers').val() >= 2 && newData.child('maxPlayers').val() <= 4",
         "controller": {
           ".validate": "newData.hasChildren(['uid', 'sessionId', 'lastActionAt']) && newData.child('uid').val() === auth.uid"
+        },
+        "players": {
+          "$idx": {
+            ".validate": "newData.hasChildren(['uid', 'name', 'ready']) && newData.child('name').isString() && newData.child('ready').isBoolean()"
+          }
+        },
+        "gameState": {
+          ".validate": "newData.hasChildren(['turnOrder', 'currentTurnIndex']) && newData.child('currentTurnIndex').isNumber() && newData.child('currentTurnIndex').val() >= 0"
         }
       }
     }

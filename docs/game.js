@@ -1,6 +1,6 @@
 import {
   INITIAL_HAND_SIZE, cellKey, computeValidSpotKeysForCard, createDeck, dealHandsToPlayers,
-  evaluateConnectionAt, findBestPlacementForSelectedCard, hasBlackEdge
+  evaluateConnectionAt, findBestPlacementForSelectedCard, hasAnyPhysicalConnectionSpot, hasBlackEdge
 } from "./game-rules.js";
 import { renderBoardView, renderOtherPlayersView, renderSideAndHandView, renderSpectatorHandPanel } from "./card-view.js";
 import { createGameInputController } from "./game-input.js";
@@ -27,7 +27,6 @@ let consecutivePassCount = 0, firstPassPlayerName = null, finishedOrder = [], ra
 let isGameFinished = false, finishReason = "", resetPhase = "none", resetTargetPlayer = null;
 let selectedResetCardUid = null, disconnectedPlayers = {}, selectedHandCard = null;
 let passBadges = {};
-  document.getElementById('self-pass-status-badge')?.remove();
 let lastPassedPlayerName = null, lastPassAt = 0;
 let boardPanX = 0, boardPanY = 0, boardScale = 1, dragState = null, pendingPlacement = null;
 let spectateChoiceMade = false, inspectedPlayerName = "", controllerInfo = null;
@@ -35,7 +34,6 @@ let spectateChoiceMade = false, inspectedPlayerName = "", controllerInfo = null;
 const requestRender = () => { needsRender = true; };
 const clearResetTimer = () => { if (resetTimerId) { clearTimeout(resetTimerId); resetTimerId = null; } };
 const clearNoticeTimer = () => { if (noticeTimerId) { clearTimeout(noticeTimerId); noticeTimerId = null; } };
-const clearAllPassBadgeTimers = () => {};
 
 function scheduleNoticeClear() {
   clearNoticeTimer();
@@ -43,12 +41,6 @@ function scheduleNoticeClear() {
     boardResetNotice = "";
     requestRender();
   }, 2000);
-}
-
-function showPassBadge(playerName) {
-  if (!playerName || playerName === getViewerName()) return;
-  passBadges = { ...passBadges, [playerName]: true };
-  requestRender();
 }
 
 const getAllPlayers = () => {
@@ -93,7 +85,7 @@ function getSyncSnapshot() {
     sharedDeck, handsByPlayer, boardCells, currentTurnIndex, hasDrawnThisTurn, pendingPenaltyCount,
     lastConnectorName, lastPlacedCell, boardResetNotice, consecutivePassCount, firstPassPlayerName,
     finishedOrder, rankings, isGameFinished, finishReason, resetPhase, resetTargetPlayer,
-    selectedResetCardUid, lastPassedPlayerName, lastPassAt, passBadges, disconnectedPlayers: {}
+    selectedResetCardUid, lastPassedPlayerName, lastPassAt, passBadges, disconnectedPlayers
   };
 }
 
@@ -128,8 +120,6 @@ function persistGuarded() {
   syncController.persist(getSyncSnapshot());
   return true;
 }
-
-const releaseDisconnectIfFinished = () => {};
 
 function buildRankings(orderedWinners = [], activeRemaining = []) {
   const players = getAllPlayers(), result = [];
@@ -185,37 +175,6 @@ function finishIfSoloRemaining(viewer, nextOrder) {
   }
 }
 
-function hasAnyValidSpotForHands(cells, handsMap) {
-  const entries = Object.values(cells || {});
-  if (entries.length === 0) return true;
-  const candidateCoords = new Map();
-  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-  for (const entry of entries) {
-    for (const [dx, dy] of dirs) {
-      const gx = entry.gx + dx;
-      const gy = entry.gy + dy;
-      const k = cellKey(gx, gy);
-      if (!cells[k] && !candidateCoords.has(k)) {
-        candidateCoords.set(k, { gx, gy });
-      }
-    }
-  }
-  if (candidateCoords.size === 0) return false;
-  const allHands = Object.values(handsMap || {}).flat();
-  if (allHands.length === 0) return true;
-  const effectivePenalty = Number(pendingPenaltyCount) || 0;
-  for (const card of allHands) {
-    if (effectivePenalty > 0 && !(card && card.num > 0)) continue;
-    for (let rot = 0; rot < 4; rot++) {
-      for (const { gx, gy } of candidateCoords.values()) {
-        const res = evaluateConnectionAt(cells, gx, gy, card, rot, effectivePenalty, allHands.length);
-        if (res?.isValid) return true;
-      }
-    }
-  }
-  return false;
-}
-
 function confirmPendingPlacement() {
   if (hasControlLock() || !pendingPlacement || !pendingPlacement.isValidConnection) return;
   const viewer = getViewerName();
@@ -251,7 +210,8 @@ function confirmPendingPlacement() {
 
   const outgoingPenalty = placedCard.num > 0 ? pendingPenaltyCount + placedCard.num : 0;
 
-  if (!hasAnyValidSpotForHands(nextBoard, nextHands)) {
+  // 項目2: game-rules.js の hasAnyPhysicalConnectionSpot に統一
+  if (!hasAnyPhysicalConnectionSpot(nextBoard, sharedDeck, nextHands)) {
     const players = getAllPlayers();
     const viewerIdx = players.indexOf(viewer);
     boardResetNotice = `${viewer} さんが閉じ切りました。2秒後にカード選択へ進みます。`;
@@ -384,12 +344,8 @@ function applySnapshot(raw) {
   const remotePassAt = Number(raw.lastPassAt) || 0;
   if (remotePassName) lastPassedPlayerName = remotePassName;
   if (remotePassAt > 0) lastPassAt = remotePassAt;
-  if (raw.passBadges && typeof raw.passBadges === "object") {
-    passBadges = { ...raw.passBadges };
-  } else {
-    passBadges = {};
-  }
-  disconnectedPlayers = {};
+  passBadges = raw.passBadges && typeof raw.passBadges === "object" ? { ...raw.passBadges } : {};
+  disconnectedPlayers = raw.disconnectedPlayers && typeof raw.disconnectedPlayers === "object" ? { ...raw.disconnectedPlayers } : {};
   if (isGameFinished || resetPhase === "selecting_card" || hasControlLock()) {
     pendingPlacement = null;
     selectedHandCard = null;
@@ -445,7 +401,6 @@ const inputController = createGameInputController(els, {
 function cleanupAndExit() {
   clearResetTimer();
   clearNoticeTimer();
-  clearAllPassBadgeTimers();
   passBadges = {};
   syncController.detach();
   if (renderFrameId) { cancelAnimationFrame(renderFrameId); renderFrameId = null; }
@@ -536,37 +491,6 @@ const viewCallbacks = {
   onClearResetCard: () => { if (hasControlLock()) return; selectedResetCardUid = null; persistGuarded(); requestRender(); }
 };
 
-function syncPassBadgesInDom() {
-  const viewerName = getViewerName();
-  if (!els.otherPlayersEl) return;
-  const cards = els.otherPlayersEl.querySelectorAll(".other-player-card");
-  cards.forEach((cardEl) => {
-    const titleEl = cardEl.querySelector(".other-player-title");
-    const titleText = (titleEl?.textContent || cardEl.textContent || "").trim();
-    const playerName = cardEl.dataset.playerName || "";
-    const matchedName =
-      (playerName && playerName !== viewerName && passBadges[playerName])
-        ? playerName
-        : Object.keys(passBadges).find(
-            (name) => name !== viewerName && passBadges[name] && titleText.includes(name)
-          );
-    let badgeEl = cardEl.querySelector(".pass-status-badge");
-    if (matchedName) {
-      cardEl.style.position = "relative";
-      cardEl.style.paddingRight = "52px";
-      if (!badgeEl) {
-        badgeEl = document.createElement("span");
-        badgeEl.className = "pass-status-badge";
-        badgeEl.textContent = "パス";
-        cardEl.appendChild(badgeEl);
-      }
-    } else {
-      cardEl.style.paddingRight = "";
-      if (badgeEl) badgeEl.remove();
-    }
-  });
-}
-
 function renderAll() {
   if (!sessionState) return;
   const locked = hasControlLock();
@@ -591,8 +515,7 @@ function renderAll() {
   }
 
   const canInspectHands = !locked && (finishedViewer || isGameFinished);
-  renderOtherPlayersView(els.otherPlayersEl, { viewerName, activePlayerName, maxPlayers: sessionState.maxPlayers, players: allPlayers, turnOrder: allPlayers, orderedOpponents, handsByPlayer, finishedOrder, disconnectedPlayers, canInspectHands, inspectedPlayerName }, viewCallbacks);
-  syncPassBadgesInDom();
+  renderOtherPlayersView(els.otherPlayersEl, { viewerName, activePlayerName, maxPlayers: sessionState.maxPlayers, players: allPlayers, turnOrder: allPlayers, orderedOpponents, handsByPlayer, finishedOrder, disconnectedPlayers, passBadges, canInspectHands, inspectedPlayerName }, viewCallbacks);
   renderSpectatorHandPanel(els.spectatorHandPanelEl, { isSpectating: canInspectHands, inspectedPlayerName, handsByPlayer }, viewCallbacks);
   renderBoardView(els, { boardCells, boardPanX, boardPanY, boardScale, validSpotKeys, dragState, pendingPlacement, lastPlacedCell, isGameFinished, rankings, finishReason, myHandCount: myHand.length }, viewCallbacks);
   renderSideAndHandView(els, { viewerName, activePlayerName, canAct, isFinishedViewer: finishedViewer, spectateChoiceMade, myHand, resetPhase, resetTargetPlayer, selectedResetCardUid, selectedHandCard, pendingPlacement, pendingPenaltyCount, hasDrawnThisTurn, deckCount: sharedDeck.length, dragState, isGameFinished }, viewCallbacks);
@@ -601,7 +524,7 @@ function renderAll() {
 function loop() { if (!sessionState) return; if (needsRender) { needsRender = false; renderAll(); } renderFrameId = requestAnimationFrame(loop); }
 
 export async function mountGameScreen(config) {
-  sessionState = config; exitCallback = config.onExitToLobby || null; clearResetTimer(); clearNoticeTimer(); clearAllPassBadgeTimers(); passBadges = {};
+  sessionState = config; exitCallback = config.onExitToLobby || null; clearResetTimer(); clearNoticeTimer(); passBadges = {};
   ffsEnabled = Boolean(config.ffsEnabled);
   turnOrder = Array.isArray(config.turnOrder) && config.turnOrder.length > 0 ? [...config.turnOrder] : (Array.isArray(config.players) ? [...config.players] : []);
   boardPanX = 0; boardPanY = 0; boardScale = 1; dragState = null; pendingPlacement = null; selectedHandCard = null;

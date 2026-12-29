@@ -237,21 +237,26 @@ export async function tryStartRoomGame(ctx, roomCode, room) {
         const nextActive = toStringArray(raw.activeGamePlayers);
         const ffsFlag = Boolean(raw.ffsEnabled ?? raw.gameState?.ffsEnabled);
         const handSize = Number(raw.initialHandSize ?? raw.gameState?.initialHandSize) === 3 ? 3 : 7;
-        raw.ffsEnabled = ffsFlag;
-        raw.initialHandSize = handSize;
-        raw.started = true;
-        raw.turnOrder = nextOrder;
-        raw.activeGamePlayers = nextActive.length > 0 ? nextActive : names;
         const sessionId = ctx.getSessionId ? ctx.getSessionId() : ctx.getTabId();
-        if (!raw.controller) {
-          raw.controller = { uid: currentUser.uid, sessionId, lastActionAt: Date.now() };
-        }
+
+        const nextRoom = {
+          ...raw,
+          ffsEnabled: ffsFlag,
+          initialHandSize: handSize,
+          started: true,
+          turnOrder: nextOrder,
+          activeGamePlayers: nextActive.length > 0 ? nextActive : names,
+          controller: raw.controller || { uid: currentUser.uid, sessionId, lastActionAt: Date.now() }
+        };
         if (raw.gameState && typeof raw.gameState === "object") {
-          raw.gameState.turnOrder = nextOrder;
-          raw.gameState.ffsEnabled = ffsFlag;
-          raw.gameState.initialHandSize = handSize;
+          nextRoom.gameState = {
+            ...raw.gameState,
+            turnOrder: nextOrder,
+            ffsEnabled: ffsFlag,
+            initialHandSize: handSize
+          };
         }
-        return raw;
+        return nextRoom;
       });
     }
 

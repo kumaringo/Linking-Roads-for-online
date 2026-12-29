@@ -24,6 +24,7 @@ export function renderOtherPlayersView(containerEl, state, callbacks = {}) {
     handsByPlayer,
     finishedOrder,
     disconnectedPlayers = {},
+    passBadges = {},
     canInspectHands = false,
     inspectedPlayerName = ""
   } = state;
@@ -36,10 +37,16 @@ export function renderOtherPlayersView(containerEl, state, callbacks = {}) {
     const rankIdx = finishedOrder.indexOf(name);
     const isFinished = rankIdx >= 0;
     const isDisc = Boolean(disconnectedPlayers[name]);
+    const hasPassBadge = Boolean(passBadges && passBadges[name]);
 
     const cardEl = document.createElement("div");
     cardEl.className = "other-player-card";
+    cardEl.dataset.playerName = name;
     if (inspectedPlayerName === name) cardEl.style.outline = "2px solid #38bdf8";
+    if (hasPassBadge) {
+      cardEl.style.position = "relative";
+      cardEl.style.paddingRight = "52px";
+    }
     if (canInspectHands) {
       cardEl.style.cursor = "pointer";
       cardEl.addEventListener("click", () => callbacks.onInspectPlayer?.(name));
@@ -78,6 +85,13 @@ export function renderOtherPlayersView(containerEl, state, callbacks = {}) {
     }
 
     cardEl.appendChild(titleEl);
+
+    if (hasPassBadge) {
+      const passBadge = document.createElement("span");
+      passBadge.className = "pass-status-badge";
+      passBadge.textContent = "パス";
+      cardEl.appendChild(passBadge);
+    }
 
     const backsEl = document.createElement("div");
     backsEl.className = "other-player-backs";

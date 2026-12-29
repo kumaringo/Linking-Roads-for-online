@@ -53,9 +53,15 @@ export function getRotatedEdges(card, rotation) {
   return { top, right, bottom, left };
 }
 
+/**
+ * 辺同士の接続可否判定。
+ * - 0（道なし）同士や片側のみ0は接続不可。
+ * - 5（黒／スペシャル）は0以外の任意の辺（通常色・黒含む）と接続可能（ワイルド辺仕様）。
+ *   ※FFS追加カード（黒T字・90度2本線）でも同様のワイルド接続仕様で統一。
+ */
 export function edgesMatch(edgeA, edgeB) {
   if (edgeA === 0 || edgeB === 0) return false;
-  if (edgeA === 5 || edgeB === 5) return true;
+  if (edgeA === BLACK_EDGE_CODE || edgeB === BLACK_EDGE_CODE) return true;
   return edgeA === edgeB;
 }
 
@@ -180,8 +186,13 @@ export function findBestPlacementForSelectedCard(boardCells, card, rotation, pen
   return null;
 }
 
+/**
+ * 盤面上に「物理的にいずれかのカード（山札・各プレイヤー手札）が配置可能な空きマス」が
+ * 1つでも存在するかを判定する（閉じ切り判定）。
+ * ペナルティ有無や上がり制限（handCount=1）は除外し、純粋に辺の接続可否で判定する。
+ */
 export function hasAnyPhysicalConnectionSpot(boardCells, sharedDeck, handsByPlayer) {
-  const entries = Object.values(boardCells);
+  const entries = Object.values(boardCells || {});
   if (entries.length === 0) return true;
 
   const candidateCards = [];

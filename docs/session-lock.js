@@ -8,10 +8,12 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
 
 export const CONTROLLER_IDLE_MS = 0;
+export const SESSION_HEARTBEAT_MS = 5000;
 export const SESSION_EXPIRE_MS = 300000; // 5分：放置タブの失効ライン
+export const SESSION_WARN_MS = 270000;   // 4分30秒：残り30秒カウントダウン通知開始
+export const PROTECTED_LOCK_STATES = new Set(["creating", "joining", "waiting", "playing"]);
 
 const TAB_ID_KEY = "lr_active_tab_id_v1";
-const PROTECTED_STATES = new Set(["creating", "joining", "waiting", "playing"]);
 
 export function createSessionId() {
   try {
@@ -34,17 +36,50 @@ export function isControllerStale() {
   return false;
 }
 
-function isRemoteBlocked(curr, mySessionId, expireMs = SESSION_EXPIRE_MS) {
-  if (!curr || !curr.activeSessionId) return false;
-  if (curr.activeSessionId === mySessionId) return false;
-  const st = String(curr.state || "").toLowerCase();
-  const isProtected = PROTECTED_STATES.has(st) || Boolean(curr.roomId);
+export function isSessionExpired(remote, expireMs = SESSION_EXPIRE_MS) {
+  if (!remote || !remote.activeSessionId) return true;
+  const st = String(remote.state || "").toLowerCase();
+  const isProtected = PROTECTED_LOCK_STATES.has(st) || Boolean(remote.roomId);
   if (!isProtected) return false;
-  const lastSeen = Number(curr.heartbeatAt || curr.updatedAt || 0);
-  if (!lastSeen) return true;
-  // 5分以上の放置が見込まれた場合はゲーム中のフラグが立っていても新ログインを許可
-  if (Date.now() - lastSeen >= expireMs) return false;
-  return true;
+  const lastSeen = Number(remote.heartbeatAt || remote.updatedAt || 0);
+  if (!lastSeen) return false;
+  return Date.now() - lastSeen >= expireMs;
+}
+
+export function isRemoteSessionProtected(remote, mySessionId, expireMs = SESSION_EXPIRE_MS) {
+  if (!remote || !remote.activeSessionId) return false;
+  if (remote.activeSessionId === mySessionId) return false;
+  if (isSessionExpired(remote, expireMs)) return false;
+  const st = String(remote.state || "").toLowerCase();
+  if (PROTECTED_LOCK_STATES.has(st)) return true;
+  if (remote.roomId) return true;
+  return false;
+}
+
+export function formatWaitDuration(ms) {
+  const sec = Math.ceil(ms / 1000);
+  if (sec >= 60 && sec % 60 === 0) return `${sec / 60}分`;
+  return `${sec}秒`;
+}
+
+export function getSessionLockMessage(mode = "default") {
+  const waitText = formatWaitDuration(SESSION_EXPIRE_MS);
+  if (mode === "in-game-wait") {
+    return {
+      title: "別タブでゲーム中です",
+      desc: `現在、別のタブでゲームが進行中のためログインできません。そちらのゲームを終了するか、${waitText}程度待ってから下の「再読み込み」ボタンをクリックしてください。`
+    };
+  }
+  if (mode === "expired-tab") {
+    return {
+      title: "このタブは操作権を失いました",
+      desc: `一定時間（${waitText}）応答がなかったためセッションが無効化されました。復帰するには下の「再読み込み」ボタンをクリックしてください。`
+    };
+  }
+  return {
+    title: "セッションがロックされています",
+    desc: "別の端末・タブでログインされたため、この端末の操作はすべて停止しています。"
+  };
 }
 
 export function createSessionManager({
@@ -176,9 +211,9 @@ export function createSessionManager({
     const now = Date.now();
     let blocked = false;
     const tx = await runTransaction(sessionRef(uid), (curr) => {
-      if (isRemoteBlocked(curr, sessionId, SESSION_EXPIRE_MS)) {
+      if (isRemoteSessionProtected(curr, sessionId, SESSION_EXPIRE_MS)) {
         blocked = true;
-        return; // abort: 古いアクティブタブのセッションを上書きしない
+        return;
       }
       const prevState = curr?.state || "lobby";
       const prevRoomId = curr?.roomId || null;
