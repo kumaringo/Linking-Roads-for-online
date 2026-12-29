@@ -69,6 +69,7 @@ export function createGameSyncController(ctx) {
         selectedResetCardUid: state.selectedResetCardUid || "",
         lastPassedPlayerName: state.lastPassedPlayerName || "",
         lastPassAt: Number(state.lastPassAt) || 0,
+        passBadges: state.passBadges && typeof state.passBadges === "object" ? state.passBadges : {},
         disconnectedPlayers: {}
       }
     };

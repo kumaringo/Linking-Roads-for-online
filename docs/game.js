@@ -19,7 +19,7 @@ const els = {
 };
 
 let renderFrameId = null, needsRender = true, exitCallback = null, sessionState = null, resetTimerId = null;
-let noticeTimerId = null, passBadgeTimers = {};
+let noticeTimerId = null;
 let ffsEnabled = false, turnOrder = [];
 let sharedDeck = [], handsByPlayer = {}, boardCells = {}, currentTurnIndex = 0, hasDrawnThisTurn = false;
 let pendingPenaltyCount = 0, lastConnectorName = null, lastPlacedCell = null, boardResetNotice = "";
@@ -27,7 +27,6 @@ let consecutivePassCount = 0, firstPassPlayerName = null, finishedOrder = [], ra
 let isGameFinished = false, finishReason = "", resetPhase = "none", resetTargetPlayer = null;
 let selectedResetCardUid = null, disconnectedPlayers = {}, selectedHandCard = null;
 let passBadges = {};
-let passBadgesUntil = {};
   document.getElementById('self-pass-status-badge')?.remove();
 let lastPassedPlayerName = null, lastPassAt = 0;
 let boardPanX = 0, boardPanY = 0, boardScale = 1, dragState = null, pendingPlacement = null;
@@ -36,10 +35,7 @@ let spectateChoiceMade = false, inspectedPlayerName = "", controllerInfo = null;
 const requestRender = () => { needsRender = true; };
 const clearResetTimer = () => { if (resetTimerId) { clearTimeout(resetTimerId); resetTimerId = null; } };
 const clearNoticeTimer = () => { if (noticeTimerId) { clearTimeout(noticeTimerId); noticeTimerId = null; } };
-const clearAllPassBadgeTimers = () => {
-  Object.values(passBadgeTimers).forEach((id) => clearTimeout(id));
-  passBadgeTimers = {};
-};
+const clearAllPassBadgeTimers = () => {};
 
 function scheduleNoticeClear() {
   clearNoticeTimer();
@@ -51,20 +47,7 @@ function scheduleNoticeClear() {
 
 function showPassBadge(playerName) {
   if (!playerName || playerName === getViewerName()) return;
-  const until = Date.now() + 2000;
   passBadges = { ...passBadges, [playerName]: true };
-  passBadgesUntil = { ...passBadgesUntil, [playerName]: until };
-  if (passBadgeTimers[playerName]) clearTimeout(passBadgeTimers[playerName]);
-  passBadgeTimers[playerName] = setTimeout(() => {
-    const nextBadges = { ...passBadges };
-    const nextUntil = { ...passBadgesUntil };
-    delete nextBadges[playerName];
-    delete nextUntil[playerName];
-    passBadges = nextBadges;
-    passBadgesUntil = nextUntil;
-    delete passBadgeTimers[playerName];
-    requestRender();
-  }, 2000);
   requestRender();
 }
 
@@ -110,7 +93,7 @@ function getSyncSnapshot() {
     sharedDeck, handsByPlayer, boardCells, currentTurnIndex, hasDrawnThisTurn, pendingPenaltyCount,
     lastConnectorName, lastPlacedCell, boardResetNotice, consecutivePassCount, firstPassPlayerName,
     finishedOrder, rankings, isGameFinished, finishReason, resetPhase, resetTargetPlayer,
-    selectedResetCardUid, lastPassedPlayerName, lastPassAt, disconnectedPlayers: {}
+    selectedResetCardUid, lastPassedPlayerName, lastPassAt, passBadges, disconnectedPlayers: {}
   };
 }
 
@@ -165,6 +148,12 @@ function findNextAliveIndex(fromIndex) {
 function advanceTurn(nextPenalty = 0, fromIndex = currentTurnIndex) {
   if (hasControlLock()) return;
   currentTurnIndex = findNextAliveIndex(fromIndex);
+  const nextPlayer = getAllPlayers()[currentTurnIndex];
+  if (nextPlayer && passBadges[nextPlayer]) {
+    const nextBadges = { ...passBadges };
+    delete nextBadges[nextPlayer];
+    passBadges = nextBadges;
+  }
   hasDrawnThisTurn = false; pendingPenaltyCount = Math.max(0, Number(nextPenalty) || 0);
   pendingPlacement = null; selectedHandCard = null; dragState = null;
   persistGuarded();
@@ -280,6 +269,7 @@ function confirmPendingPlacement() {
       lastPlacedCell = null;
       hasDrawnThisTurn = false;
       pendingPenaltyCount = outgoingPenalty;
+      passBadges = {};
       currentTurnIndex = viewerIdx >= 0 ? viewerIdx : currentTurnIndex;
       resetPhase = "selecting_card";
       resetTargetPlayer = viewer;
@@ -300,6 +290,7 @@ function performPassForPlayer(viewer) {
   if (hasControlLock()) return;
   lastPassedPlayerName = viewer;
   lastPassAt = Math.max(Date.now(), lastPassAt + 1);
+  passBadges = { ...passBadges, [viewer]: true };
   if (!firstPassPlayerName) firstPassPlayerName = viewer;
   consecutivePassCount += 1;
   const aliveCount = getAllPlayers().filter((n) => !finishedOrder.includes(n)).length;
@@ -321,6 +312,7 @@ function performPassForPlayer(viewer) {
       lastPlacedCell = null;
       hasDrawnThisTurn = false;
       pendingPenaltyCount = 0;
+      passBadges = {};
       pendingPlacement = null;
       selectedHandCard = null;
       dragState = null;
@@ -385,12 +377,12 @@ function applySnapshot(raw) {
   selectedResetCardUid = raw.selectedResetCardUid || null;
   const remotePassName = raw.lastPassedPlayerName || null;
   const remotePassAt = Number(raw.lastPassAt) || 0;
-  if (remotePassName && remotePassAt > 0 && remotePassAt !== lastPassAt) {
-    lastPassedPlayerName = remotePassName;
-    lastPassAt = remotePassAt;
-    if (remotePassName !== getViewerName() && (Date.now() - remotePassAt < 5000 || remotePassAt > 0)) {
-      showPassBadge(remotePassName);
-    }
+  if (remotePassName) lastPassedPlayerName = remotePassName;
+  if (remotePassAt > 0) lastPassAt = remotePassAt;
+  if (raw.passBadges && typeof raw.passBadges === "object") {
+    passBadges = { ...raw.passBadges };
+  } else {
+    passBadges = {};
   }
   disconnectedPlayers = {};
   if (isGameFinished || resetPhase === "selecting_card" || hasControlLock()) {
@@ -542,17 +534,16 @@ const viewCallbacks = {
 function syncPassBadgesInDom() {
   const viewerName = getViewerName();
   if (!els.otherPlayersEl) return;
-  const now = Date.now();
   const cards = els.otherPlayersEl.querySelectorAll(".other-player-card");
   cards.forEach((cardEl) => {
     const titleEl = cardEl.querySelector(".other-player-title");
     const titleText = (titleEl?.textContent || cardEl.textContent || "").trim();
     const playerName = cardEl.dataset.playerName || "";
     const matchedName =
-      (playerName && playerName !== viewerName && passBadges[playerName] && (passBadgesUntil[playerName] || 0) > now)
+      (playerName && playerName !== viewerName && passBadges[playerName])
         ? playerName
         : Object.keys(passBadges).find(
-            (name) => name !== viewerName && passBadges[name] && (passBadgesUntil[name] || 0) > now && titleText.includes(name)
+            (name) => name !== viewerName && passBadges[name] && titleText.includes(name)
           );
     let badgeEl = cardEl.querySelector(".pass-status-badge");
     if (matchedName) {
